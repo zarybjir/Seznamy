@@ -1,0 +1,310 @@
+// API a tik proti podstrčenému úložišti: v paměti a přes skutečnou knihovnu
+// Netlify Blobs s jejím místním serverem.
+import { test, describe, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { getStore } from '@netlify/blobs';
+import { BlobsServer } from '@netlify/blobs/server';
+import { naMs } from '../public/js/cas.js';
+import { ABECEDA, prectiKod, zobrazKod } from '../public/js/model.js';
+import { vytvorServer } from '../server/jadro.mjs';
+import { pametoveUloziste } from '../server/pamet.mjs';
+
+const P = 'Europe/Prague';
+const DEN = 86400e3;
+const T0 = naMs({ r: 2027, m: 3, d: 27, h: 7, min: 0 }, P);
+const ID = (n) => `zarizeni${n}`;
+const sub = (n) => ({
+  endpoint: `https://fcm.googleapis.com/fcm/send/${n}`,
+  keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) },
+});
+const polozka = (n, dalsi = {}) => ({ key: `polozka${n}`, nazev: `Věc ${n}`, mnozstvi: null, jednotka: '', splneno: false, ...dalsi });
+
+function sada(nazev, pripravUloziste) {
+  describe(nazev, () => {
+    let u; let uklid; let api; let zpravy; let ted; let stavPush;
+    before(async () => { ({ nove: u, uklid } = await pripravUloziste()); });
+    after(() => uklid());
+    beforeEach(async () => {
+      ted = T0; zpravy = []; stavPush = () => 201;
+      const s = await u();
+      api = { ...s, ...vytvorServer({
+        ...s, verejnyKlic: 'K', ted: () => ted,
+        posli: async (r, z) => { const st = stavPush(r.endpoint); if (st === 201) zpravy.push({ kam: r.endpoint.split('/').pop(), ...z }); return st; },
+      }) };
+    });
+
+    const volej = async (metoda, cesta, telo) => {
+      const r = await api.obsluz(new Request(`https://x.test/api/${cesta}`, {
+        method: metoda, body: telo === undefined ? undefined : typeof telo === 'string' ? telo : JSON.stringify(telo),
+      }));
+      return { status: r.status, ...(await r.json()) };
+    };
+    const novySeznam = (polozky = []) => volej('POST', 'sdilene', { typ: 'seznam', data: { nazev: 'Nákup', polozky } });
+    const noveUpozorneni = (d) => volej('POST', 'sdilene', {
+      typ: 'upozorneni', data: { nazev: 'Léky', zacatek: T0 + 3600e3, opakovani: 'none', pasmo: P, ...d },
+    });
+    const prihlas = (n, ...kody) => volej('POST', 'push', { zarizeni: ID(n), jmeno: `Telefon ${n}`, sub: sub(n), kody });
+
+    test('seznam: vytvoření, změny, čtení', async () => {
+      const { status, kod } = await novySeznam([polozka(1)]);
+      assert.equal(status, 200);
+      assert.match(kod, new RegExp(`^[${ABECEDA}]{12}$`));
+      await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { mnozstvi: 1.5, jednotka: 'kg' }) });
+      await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2) });
+      await volej('POST', `sdilene/${kod}`, { op: 'splnit', key: 'polozka1', splneno: true });
+      await volej('POST', `sdilene/${kod}`, { op: 'prejmenovat', nazev: ' Velký  nákup ' });
+      let { data } = await volej('GET', `sdilene/${zobrazKod(kod).toLowerCase()}`);
+      assert.equal(data.nazev, 'Velký  nákup');
+      assert.deepEqual(data.polozky.map((p) => [p.nazev, p.mnozstvi, p.jednotka, p.splneno]), [['Věc 1', null, '', true], ['Věc 2', 1.5, 'kg', false]]);
+      ({ data } = await volej('POST', `sdilene/${kod}`, { op: 'smazat', key: 'polozka1' }));
+      assert.equal(data.polozky.length, 1);
+      assert.equal((await volej('POST', `sdilene/${kod}`, { op: 'splnit', key: 'polozka1', splneno: false })).status, 404);
+    });
+
+    test('souběžné změny ze dvou telefonů se neztratí', async () => {
+      const { kod } = await novySeznam();
+      const v = await Promise.all([1, 2, 3, 4].map((n) => volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(n) })));
+      assert.deepEqual(v.map((x) => x.status), [200, 200, 200, 200]);
+      assert.equal((await volej('GET', `sdilene/${kod}`)).data.polozky.length, 4);
+    });
+
+    test('neplatný vstup se odmítne a nic nezmění', async () => {
+      const { kod, data } = await novySeznam([polozka(1)]);
+      const spatne = [
+        [400, 'GET', 'sdilene/ABC'],
+        [400, 'GET', 'sdilene/%2e%2e%2fpush'],
+        [404, 'GET', 'sdilene/000000000000'],
+        [404, 'POST', 'sdilene/000000000000', { op: 'prejmenovat', nazev: 'x' }],
+        [404, 'GET', 'neco'],
+        [404, 'PUT', `sdilene/${kod}`],
+        [400, 'POST', 'sdilene', '{'],
+        [400, 'POST', 'sdilene', 'null'],
+        [400, 'POST', 'sdilene', { typ: 'jiny', data: {} }],
+        [400, 'POST', 'sdilene', { typ: 'seznam' }],
+        [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: '  ', polozky: [] } }],
+        [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x'.repeat(101), polozky: [] } }],
+        [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x', polozky: Array.from({ length: 501 }, (_, i) => polozka(i)) } }],
+        [413, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x'.repeat(200_001), polozky: [] } }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { nazev: '' }) }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { mnozstvi: -1 }) }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { mnozstvi: '2' }) }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { key: '<b>' }) }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'constructor' }],
+        [400, 'POST', `sdilene/${kod}`, { op: 'prejmenovat', nazev: '' }],
+        [400, 'POST', 'sdilene', { typ: 'upozorneni', data: { nazev: 'x', zacatek: 'zítra', opakovani: 'none', pasmo: P } }],
+        [400, 'POST', 'sdilene', { typ: 'upozorneni', data: { nazev: 'x', zacatek: T0, opakovani: 'toString', pasmo: P } }],
+        [400, 'POST', 'sdilene', { typ: 'upozorneni', data: { nazev: 'x', zacatek: T0, opakovani: 'none', pasmo: 'Mars/Base' } }],
+        [400, 'POST', 'push', { zarizeni: ID(1), jmeno: 'x', kody: [kod], sub: { ...sub(1), endpoint: 'https://169.254.169.254/' } }],
+        [400, 'POST', 'push', { zarizeni: ID(1), jmeno: 'x', kody: [kod], sub: { ...sub(1), endpoint: 'https://fcm.googleapis.com.zlo.cz/' } }],
+        [400, 'POST', 'push', { zarizeni: ID(1), jmeno: 'x', kody: ['spatne'], sub: sub(1) }],
+      ];
+      for (const [status, metoda, cesta, telo] of spatne) {
+        const o = await volej(metoda, cesta, telo);
+        assert.equal(o.status, status, `${metoda} ${cesta} ${JSON.stringify(telo)?.slice(0, 120)}`);
+        assert.ok(o.chyba);
+      }
+      assert.deepEqual((await volej('GET', `sdilene/${kod}`)).data, data);
+    });
+
+    test('nově sdílený seznam přijde vybranému telefonu hned', async () => {
+      const a = await novySeznam();
+      await prihlas(1, a.kod); await prihlas(2, a.kod);
+      assert.deepEqual((await volej('GET', `sdilene/${a.kod}`)).telefony, [{ id: ID(1), jmeno: 'Telefon 1' }, { id: ID(2), jmeno: 'Telefon 2' }]);
+      const b = await novySeznam();
+      const o = await volej('POST', 'poslat', { kod: b.kod, pres: a.kod, komu: ID(2), od: 'Telefon 1' });
+      assert.equal(o.status, 200);
+      assert.deepEqual(zpravy, [{ kam: '2', titul: 'Sdílený seznam', text: 'Nákup (od: Telefon 1)', url: `/#kod=${b.kod}`, tag: b.kod }]);
+      assert.equal((await volej('POST', 'poslat', { kod: b.kod, pres: a.kod, komu: ID(9), od: 'x' })).status, 404);
+    });
+
+    test('registrace: opakovaná nepřidá duplicitu, odhlášení ji odebere', async () => {
+      const { kod } = await novySeznam();
+      await prihlas(1, kod); await prihlas(1, kod);
+      assert.equal((await prihlas(2, kod, '000000000000')).prihlaseno, 1);
+      assert.equal((await volej('GET', `sdilene/${kod}`)).telefony.length, 2);
+      await volej('POST', 'odhlasit', { zarizeni: ID(1), kody: [kod] });
+      assert.deepEqual((await volej('GET', `sdilene/${kod}`)).telefony.map((t) => t.id), [ID(2)]);
+    });
+
+    test('jednorázové upozornění dorazí jednou všem telefonům', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod); await prihlas(2, kod);
+      assert.equal((await volej('GET', 'tik')).splatnych, 0);
+      ted = T0 + 3600e3;
+      assert.deepEqual(await api.tik(), { splatnych: 1, doruceno: 2, chyb: 0 });
+      assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]).sort(), [['1', 'Léky'], ['2', 'Léky']]);
+      ted += 60e3;
+      assert.equal((await api.tik()).splatnych, 0);
+      assert.equal(zpravy.length, 2);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+
+    test('souběžné tiky doručí jen jednou', async () => {
+      const { kod } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod);
+      ted = T0 + 3600e3;
+      await Promise.all([api.tik(), api.tik(), api.tik()]);
+      assert.equal(zpravy.length, 1);
+      assert.equal((await api.terminy.list()).blobs.length, 1);
+    });
+
+    test('opakované se posune na 8:00 dalšího dne i přes letní čas', async () => {
+      const { kod, data } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod);
+      ted = data.kdy + 30e3; await api.tik();
+      const dalsi = (await volej('GET', `sdilene/${kod}`)).data.kdy;
+      assert.equal(dalsi, naMs({ r: 2027, m: 3, d: 28, h: 8, min: 0 }, P));
+      ted = dalsi; await api.tik();
+      assert.equal(zpravy.length, 2);
+    });
+
+    test('po několikadenním výpadku přijde opakované jen jednou', async () => {
+      const { kod } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod);
+      ted = T0 + 5 * DEN; await api.tik(); await api.tik();
+      assert.equal(zpravy.length, 1);
+      assert.ok((await volej('GET', `sdilene/${kod}`)).data.kdy > ted);
+    });
+
+    test('změna času, splnění a vrácení', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod);
+      await volej('POST', `sdilene/${kod}`, { op: 'upravit', zacatek: T0 + 2 * 3600e3 });
+      ted = T0 + 3600e3; await api.tik();
+      assert.equal(zpravy.length, 0);
+      await volej('POST', `sdilene/${kod}`, { op: 'splnit', splneno: true });
+      ted = T0 + 3 * 3600e3; await api.tik();
+      assert.equal(zpravy.length, 0);
+      await volej('POST', `sdilene/${kod}`, { op: 'splnit', splneno: false });
+      await api.tik();
+      assert.equal(zpravy.length, 0, 'uplynulý termín se po vrácení nedoručuje');
+      await volej('POST', `sdilene/${kod}`, { op: 'upravit', zacatek: ted + 60e3 });
+      ted += 60e3; await api.tik();
+      assert.equal(zpravy.length, 1);
+    });
+
+    test('přejmenování po doručení neposílá znovu', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod);
+      ted = T0 + 3600e3; await api.tik();
+      await volej('POST', `sdilene/${kod}`, { op: 'upravit', nazev: 'Jinak', zacatek: T0 + 3600e3, opakovani: 'none', pasmo: P });
+      ted += 60e3; await api.tik();
+      assert.equal(zpravy.length, 1);
+    });
+
+    test('neplatná registrace (410) se smaže, výpadek (503) ne', async () => {
+      const { kod } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod); await prihlas(2, kod); await prihlas(3, kod);
+      stavPush = (e) => ({ 1: 410, 2: 503, 3: 201 }[e.at(-1)]);
+      ted = T0 + 3600e3; await api.tik();
+      assert.deepEqual((await volej('GET', `sdilene/${kod}`)).telefony.map((t) => t.id).sort(), [ID(2), ID(3)]);
+      assert.equal(zpravy.length, 1);
+    });
+
+    test('po výpadku push služby se doručí později a jen tam, kam to nedošlo', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod); await prihlas(2, kod);
+      stavPush = (e) => (e.endsWith('/2') ? 503 : 201);
+      ted = T0 + 3600e3; await api.tik();
+      assert.deepEqual(zpravy.map((z) => z.kam), ['1']);
+      stavPush = () => 201;
+      await api.tik();
+      assert.equal(zpravy.length, 1, 'odstup se dodrží');
+      ted += 60e3;
+      await Promise.all([api.tik(), api.tik(), api.tik()]);
+      assert.deepEqual(zpravy.map((z) => z.kam), ['1', '2']);
+      ted += DEN; await api.tik();
+      assert.equal(zpravy.length, 2);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+
+    test('trvalý výpadek se po dni přestane zkoušet, splněné hned', async () => {
+      const a = await noveUpozorneni();
+      const b = await noveUpozorneni();
+      await prihlas(1, a.kod, b.kod);
+      stavPush = () => 429;
+      ted = T0 + 3600e3; await api.tik();
+      assert.equal((await api.terminy.list()).blobs.length, 2);
+      await volej('POST', `sdilene/${b.kod}`, { op: 'splnit', splneno: true });
+      ted += 60e3; await api.tik();
+      assert.equal((await api.terminy.list()).blobs.length, 1);
+      ted += DEN; await api.tik();
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+      assert.equal(zpravy.length, 0);
+    });
+
+    test('kopie z telefonu: opakovaný požadavek nevytvoří druhou a telefon je hned přihlášený', async () => {
+      const telo = (d) => ({
+        typ: 'upozorneni', kod: 'ABCD1234EFGH', telefon: { zarizeni: ID(1), jmeno: 'Telefon 1', sub: sub(1) },
+        data: { nazev: 'Léky', zacatek: T0 + 3600e3, opakovani: 'denne', pasmo: P, splneno: false, ...d },
+      });
+      await Promise.all([volej('POST', 'sdilene', telo()), volej('POST', 'sdilene', telo())]);
+      const o = await volej('POST', 'sdilene', telo({ nazev: 'Léky ráno' }));
+      assert.equal(o.status, 200);
+      ted = T0 + 3600e3; await api.tik();
+      assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]), [['1', 'Léky ráno']]);
+      await volej('POST', 'sdilene', telo({ nazev: 'Znovu' }));
+      await api.tik();
+      assert.equal(zpravy.length, 1);
+      assert.equal((await volej('POST', 'sdilene', { ...telo(), telefon: undefined })).status, 400);
+    });
+
+    test('smazání odstraní data, registrace i termín', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod);
+      await volej('DELETE', `sdilene/${kod}`);
+      assert.equal((await volej('GET', `sdilene/${kod}`)).status, 404);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+      ted = T0 + DEN; await api.tik();
+      assert.equal(zpravy.length, 0);
+    });
+
+    test('osiřelý termín v rejstříku tik uklidí až s odstupem', async () => {
+      await api.terminy.set(`${String(T0).padStart(15, '0')}_000000000000`, '1');
+      ted = T0 + 60e3; await api.tik();
+      assert.equal((await api.terminy.list()).blobs.length, 1);
+      ted = T0 + 3600e3; await api.tik();
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+  });
+}
+
+sada('paměť', async () => ({
+  nove: async () => ({ sdilene: pametoveUloziste(), push: pametoveUloziste(), terminy: pametoveUloziste() }),
+  uklid: () => {},
+}));
+
+sada('Netlify Blobs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'seznamy-'));
+  const server = new BlobsServer({ directory, token: 'test' });
+  const { port } = await server.start();
+  let n = 0;
+  // Místní server Blobs mezi kontrolou ETagu a zápisem nezamyká, produkce ano.
+  // Zápisy proto jdou jeden po druhém, čtení zůstává souběžné.
+  let fronta = Promise.resolve();
+  const poRade = (url, init) => {
+    if (init?.method?.toLowerCase() !== 'put') return fetch(url, init);
+    const v = fronta.then(() => fetch(url, init));
+    fronta = v.catch(() => {});
+    return v;
+  };
+  const store = (name) => getStore({
+    fetch: poRade,
+    name: `${name}${n}`, siteID: 'test', token: 'test', consistency: 'strong',
+    edgeURL: `http://localhost:${port}`, uncachedEdgeURL: `http://localhost:${port}`,
+  });
+  return {
+    nove: async () => { n++; return { sdilene: store('sdilene'), push: store('push'), terminy: store('terminy') }; },
+    uklid: async () => { await server.stop(); await rm(directory, { recursive: true }); },
+  };
+});
+
+test('kód se přečte z odkazu i s pomlčkami, zkrácený ne', () => {
+  assert.equal(prectiKod('https://x.cz/#kod=ABCD1234EFGH'), 'ABCD1234EFGH');
+  assert.equal(prectiKod(' abcd-1234-efgh '), 'ABCD1234EFGH');
+  assert.equal(prectiKod('oooo-iiii-llll'), '000011111111');
+  for (const v of ['', 'ABCD1234EFG', 'ABCD1234EFGHJ', 'ABCD1234EFG!', null]) assert.equal(prectiKod(v), null);
+});

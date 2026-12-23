@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Seznamy</title>
+<meta name="description" content="Sdílené nákupní seznamy a upozornění.">
+<meta name="theme-color" content="#e4ebf3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101a2b" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/ikony/192.png">
+<link rel="apple-touch-icon" href="/ikony/180.png">
+<link rel="preload" href="/fonts/atkinson-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-seznam" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M3.5 6l1 1 2-2.2M3.5 12l1 1 2-2.2M3.5 18l1 1 2-2.2"/></symbol>
+  <symbol id="i-zvonek" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0112 0c0 5 2 6 2 7H4c0-1 2-2 2-7zM10 20.5a2.2 2.2 0 004 0"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-krizek" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-odkaz" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3.2-3.2a4 4 0 00-5.7-5.7L12 6.300M14 10a4 4 0 00-5.700 0l-3.200 3.200a4 4 0 005.700 5.700L12 17.700"/></symbol>
+  <symbol id="i-posuvniky" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+  <symbol id="i-lide" viewBox="0 0 24 24"><circle cx="9" cy="8.500" r="3.500"/><path d="M2.500 19.500c.5-4 3-6 6.500-6s6 2 6.500 6M16 5.300a3.500 3.500 0 010 6.400M18 14c2 .8 3.200 2.700 3.500 5.500"/></symbol>
+  <symbol id="i-tecky" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+</svg>
+
+<header class="hlava">
+  <h1 id="nadpis">Seznamy</h1>
+  <button class="jen-ikona" type="button" id="b-pripojit" aria-label="Připojit kódem"><svg class="ikona" aria-hidden="true"><use href="#i-odkaz"/></svg></button>
+  <button class="jen-ikona" type="button" id="b-nastaveni" aria-label="Nastavení"><svg class="ikona" aria-hidden="true"><use href="#i-posuvniky"/></svg></button>
+</header>
+
+<main>
+  <div id="banner"></div>
+
+  <section id="s-seznamy" hidden>
+    <nav class="ouska" id="ouska" aria-label="Seznamy"></nav>
+    <div class="sesit" id="seznam-list" hidden>
+      <div class="zahlavi"><h2 id="seznam-nazev"></h2><button class="jen-ikona" type="button" id="b-moznosti" aria-label="Možnosti seznamu"><svg class="ikona" aria-hidden="true"><use href="#i-tecky"/></svg></button></div>
+      <p class="potiz" id="seznam-potiz" role="status" hidden></p>
+      <form id="f-pridat" class="pridat" autocomplete="off">
+        <input name="nazev" maxlength="100" required aria-label="Položka" placeholder="Nová položka" enterkeyhint="done">
+        <input name="mnozstvi" inputmode="decimal" maxlength="9" aria-label="Množství" placeholder="Množství">
+        <select name="jednotka" aria-label="Jednotka"></select>
+        <button class="hlavni" type="submit">Přidat</button>
+      </form>
+      <ul class="radky" id="polozky"></ul>
+      <p class="prazdno" id="polozky-prazdno"></p>
+    </div>
+    <div class="uvod" id="seznam-uvod" hidden>
+      <p>V telefonu zatím není žádný seznam.</p>
+      <button class="hlavni" type="button" id="b-prvni">Nový seznam</button>
+      <button type="button" id="b-prvni-kod">Připojit kódem</button>
+    </div>
+    <label class="prepinac" id="l-splnene-s"><input type="checkbox" role="switch" id="splnene-s"><span></span></label>
+  </section>
+
+  <section id="s-upozorneni" hidden>
+    <button class="hlavni siroke" type="button" id="b-nove-upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-plus"/></svg>Nové upozornění</button>
+    <div class="sesit" id="upozorneni-list">
+      <ul class="radky" id="upozorneni"></ul>
+      <p class="prazdno" id="upozorneni-prazdno"></p>
+    </div>
+    <label class="prepinac" id="l-splnene-u"><input type="checkbox" role="switch" id="splnene-u"><span></span></label>
+  </section>
+</main>
+
+<nav class="zalozky" aria-label="Hlavní">
+  <button type="button" data-zalozka="seznamy"><svg class="ikona" aria-hidden="true"><use href="#i-seznam"/></svg>Seznamy</button>
+  <button type="button" data-zalozka="upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-zvonek"/></svg>Upozornění</button>
+</nav>
+
+<div id="hlaska" class="hlaska" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,168 @@
+// Pravidla pro data a jejich změny. Stejný kód běží v telefonu i na serveru,
+// takže obě strany dojdou ke stejnému výsledku.
+import { dalsiTermin, platnePasmo } from './cas.js';
+
+export const LIMITY = {
+  nazev: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, telefonu: 20, kodu: 200, telo: 200_000,
+};
+export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
+export const OPAKOVANI = { none: 'Bez opakování', denne: 'Denně', tydne: 'Týdně', mesicne: 'Měsíčně' };
+
+// Jak dlouho zpět se právě zadaný čas ještě bere jako „teď“, ne jako minulost.
+const TOLERANCE = 10 * 60_000;
+
+export class Chyba extends Error {
+  constructor(zprava, status = 400) {
+    super(zprava);
+    this.status = status;
+  }
+}
+
+const jeObjekt = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+export function text(v, max, co) {
+  if (typeof v !== 'string') throw new Chyba(`${co}: chybí text.`);
+  const t = v.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+  if (!t) throw new Chyba(`${co}: pole je prázdné.`);
+  if (t.length > max) throw new Chyba(`${co}: nejvýš ${max} znaků.`);
+  return t;
+}
+
+export function klic(v) {
+  if (typeof v !== 'string' || !/^[a-z0-9]{8,40}$/.test(v)) throw new Chyba('Neplatné označení záznamu.');
+  return v;
+}
+
+function mnozstvi(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > LIMITY.mnozstvi) {
+    throw new Chyba(`Množství: číslo větší než 0, nejvýš ${LIMITY.mnozstvi}.`);
+  }
+  return Math.round(v * 1000) / 1000;
+}
+
+function logicka(v) {
+  if (typeof v !== 'boolean') throw new Chyba('Neplatný stav.');
+  return v;
+}
+
+export function polozka(v) {
+  if (!jeObjekt(v)) throw new Chyba('Neplatná položka.');
+  return {
+    key: klic(v.key),
+    nazev: text(v.nazev, LIMITY.nazev, 'Název'),
+    mnozstvi: mnozstvi(v.mnozstvi),
+    jednotka: v.jednotka ? text(v.jednotka, LIMITY.jednotka, 'Jednotka') : '',
+    splneno: v.splneno === true,
+  };
+}
+
+export function seznam(v, ted) {
+  if (!jeObjekt(v)) throw new Chyba('Neplatný seznam.');
+  if (!Array.isArray(v.polozky)) throw new Chyba('Neplatné položky.');
+  if (v.polozky.length > LIMITY.polozek) throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek.`);
+  const polozky = v.polozky.map(polozka);
+  if (new Set(polozky.map((p) => p.key)).size !== polozky.length) throw new Chyba('Položky se opakují.');
+  return { typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, zmeneno: ted };
+}
+
+function casovaCast({ zacatek, opakovani, pasmo }) {
+  if (!Number.isSafeInteger(zacatek) || zacatek < Date.UTC(2020, 0) || zacatek > Date.UTC(2100, 0)) {
+    throw new Chyba('Neplatné datum nebo čas.');
+  }
+  if (typeof opakovani !== 'string' || !Object.hasOwn(OPAKOVANI, opakovani)) throw new Chyba('Neplatné opakování.');
+  if (!platnePasmo(pasmo)) throw new Chyba('Neplatné časové pásmo.');
+  return { zacatek: Math.floor(zacatek / 60_000) * 60_000, opakovani, pasmo };
+}
+
+// Termín pro nově zadaný čas. Dávno minulý začátek opakovaného upozornění se
+// přeskočí na nejbližší budoucí termín.
+function prvniTermin(c, ted) {
+  if (c.opakovani === 'none' || c.zacatek > ted - TOLERANCE) return c.zacatek;
+  return dalsiTermin(c, ted);
+}
+
+// odeslano = termín, ke kterému už odešla notifikace. Brání dvojímu doručení.
+export function upozorneni(v, ted) {
+  if (!jeObjekt(v)) throw new Chyba('Neplatné upozornění.');
+  const c = casovaCast(v);
+  return {
+    nazev: text(v.nazev, LIMITY.nazev, 'Název'),
+    ...c, kdy: prvniTermin(c, ted), splneno: v.splneno === true, odeslano: null, zmeneno: ted,
+  };
+}
+
+function najdi(s, key) {
+  const p = s.polozky.find((x) => x.key === key);
+  if (!p) throw new Chyba('Položka už na seznamu není.', 404);
+  return p;
+}
+
+const OPERACE_SEZNAM = {
+  pridat(s, op) {
+    const p = polozka(op.polozka);
+    if (s.polozky.some((x) => x.key === p.key)) return; // opakovaně odeslaný požadavek
+    if (s.polozky.length >= LIMITY.polozek) {
+      throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek. Místo uvolní smazání splněných.`);
+    }
+    s.polozky.push(p);
+  },
+  upravit(s, op) {
+    const p = najdi(s, op.key);
+    Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka }));
+  },
+  splnit(s, op) { najdi(s, op.key).splneno = logicka(op.splneno); },
+  smazat(s, op) { s.polozky = s.polozky.filter((x) => x.key !== op.key); },
+  prejmenovat(s, op) { s.nazev = text(op.nazev, LIMITY.nazev, 'Název'); },
+};
+
+function nastavSplneno(u, splneno, ted) {
+  if (u.splneno === splneno) return;
+  u.splneno = splneno;
+  // Po vrácení se nesmí doručit termín, který mezitím uplynul.
+  if (!splneno && u.kdy <= ted) {
+    if (u.opakovani === 'none') u.odeslano = u.kdy;
+    else u.kdy = dalsiTermin(u, ted);
+  }
+}
+
+const OPERACE_UPOZORNENI = {
+  upravit(u, op, ted) {
+    if (op.nazev !== undefined) u.nazev = text(op.nazev, LIMITY.nazev, 'Název');
+    const c = casovaCast({
+      zacatek: op.zacatek ?? u.zacatek, opakovani: op.opakovani ?? u.opakovani, pasmo: op.pasmo ?? u.pasmo,
+    });
+    if (c.zacatek !== u.zacatek || c.opakovani !== u.opakovani || c.pasmo !== u.pasmo) {
+      Object.assign(u, c, { kdy: prvniTermin(c, ted), odeslano: null });
+    }
+    if (op.splneno !== undefined) nastavSplneno(u, logicka(op.splneno), ted);
+  },
+  splnit(u, op, ted) { nastavSplneno(u, logicka(op.splneno), ted); },
+};
+
+// Vrátí změněnou kopii, vstup zůstává beze změny.
+export function proved(typ, data, op, ted) {
+  const operace = typ === 'seznam' ? OPERACE_SEZNAM : OPERACE_UPOZORNENI;
+  if (!jeObjekt(op) || typeof op.op !== 'string' || !Object.hasOwn(operace, op.op)) throw new Chyba('Neznámá změna.');
+  const kopie = structuredClone(data);
+  operace[op.op](kopie, op, ted);
+  kopie.zmeneno = ted;
+  return kopie;
+}
+
+// --- Kód sdílení: 12 znaků po 5 bitech = 60 bitů, bez zaměnitelných I, L, O, U ---
+export const ABECEDA = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export function novyKod(bajty) {
+  return Array.from(bajty.slice(0, 12), (b) => ABECEDA[b & 31]).join('');
+}
+
+// Přijme kód s pomlčkami i celý odkaz; vrátí 12 znaků nebo null.
+export function prectiKod(vstup) {
+  if (typeof vstup !== 'string') return null;
+  const zOdkazu = vstup.match(/[#&?]kod=([^&#\s]+)/i);
+  const k = (zOdkazu ? zOdkazu[1] : vstup).toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  return k.length === 12 && [...k].every((z) => ABECEDA.includes(z)) ? k : null;
+}
+
+export const zobrazKod = (k) => k.match(/.{4}/g).join('-');
