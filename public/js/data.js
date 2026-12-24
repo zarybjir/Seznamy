@@ -113,7 +113,8 @@ async function odesli({ uid, kod, typ, id, op }) {
   try {
     await poRade(kod, async () => {
       try {
-        prijmi(typ, id, await volej('POST', `sdilene/${kod}`, op));
+        const { zarizeni, jmeno } = stav.nastaveni;
+        prijmi(typ, id, await volej('POST', `sdilene/${kod}`, { ...op, od: { id: zarizeni, jmeno } }));
       } catch (e) {
         if (e.sit) oznacPotiz(typ, id, e);
         throw e;
@@ -150,9 +151,11 @@ export function pridejSeznam(nazev) {
 }
 
 export function pridejUpozorneni(v) {
-  stav.upozorneni.push({ id: noveId(), sdilenyKod: null, pushKod: null, ...overUpozorneni(v, Date.now()) });
+  const u = { id: noveId(), sdilenyKod: null, pushKod: null, ...overUpozorneni(v, Date.now()) };
+  stav.upozorneni.push(u);
   uloz();
   synchronizuj();
+  return u.id;
 }
 
 export function odeber(typ, id) {

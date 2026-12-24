@@ -1,12 +1,26 @@
 // Pravidla pro data a jejich změny. Stejný kód běží v telefonu i na serveru,
 // takže obě strany dojdou ke stejnému výsledku.
-import { dalsiTermin, platnePasmo } from './cas.js';
+import { dalsiTermin, platnePasmo, rozeberOpakovani } from './cas.js';
 
 export const LIMITY = {
   nazev: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, telefonu: 20, kodu: 200, telo: 200_000,
 };
 export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
-export const OPAKOVANI = { none: 'Bez opakování', denne: 'Denně', tydne: 'Týdně', mesicne: 'Měsíčně' };
+export const OPAKOVANI = {
+  none: 'Bez opakování', denne: 'Denně', '1t:12345': 'V pracovní dny', tydne: 'Týdně',
+  '2t': 'Každé 2 týdny', mesicne: 'Měsíčně', '1r': 'Ročně',
+};
+export const DNY = ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'];
+export const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+
+export function popisOpakovani(o) {
+  if (Object.hasOwn(OPAKOVANI, o)) return OPAKOVANI[o].toLowerCase();
+  const r = rozeberOpakovani(o);
+  if (!r) return '';
+  const tvary = { d: ['den', 'dny', 'dní'], t: ['týden', 'týdny', 'týdnů'], m: ['měsíc', 'měsíce', 'měsíců'], r: ['rok', 'roky', 'let'] }[r.jednotka];
+  const n = r.pocet;
+  return `${plural(n, 'každý', 'každé', 'každých')} ${n === 1 ? '' : `${n} `}${plural(n, ...tvary)}${r.dny ? `: ${r.dny.map((d) => DNY[d - 1]).join(', ')}` : ''}`;
+}
 
 // Jak dlouho zpět se právě zadaný čas ještě bere jako „teď“, ne jako minulost.
 const TOLERANCE = 10 * 60_000;
@@ -70,7 +84,7 @@ function casovaCast({ zacatek, opakovani, pasmo }) {
   if (!Number.isSafeInteger(zacatek) || zacatek < Date.UTC(2020, 0) || zacatek > Date.UTC(2100, 0)) {
     throw new Chyba('Neplatné datum nebo čas.');
   }
-  if (typeof opakovani !== 'string' || !Object.hasOwn(OPAKOVANI, opakovani)) throw new Chyba('Neplatné opakování.');
+  if (opakovani !== 'none' && !rozeberOpakovani(opakovani)) throw new Chyba('Neplatné opakování.');
   if (!platnePasmo(pasmo)) throw new Chyba('Neplatné časové pásmo.');
   return { zacatek: Math.floor(zacatek / 60_000) * 60_000, opakovani, pasmo };
 }
@@ -78,13 +92,13 @@ function casovaCast({ zacatek, opakovani, pasmo }) {
 // Termín pro nově zadaný čas. Dávno minulý začátek opakovaného upozornění se
 // přeskočí na nejbližší budoucí termín.
 function prvniTermin(c, ted) {
-  if (c.opakovani === 'none' || c.zacatek > ted - TOLERANCE) return c.zacatek;
-  return dalsiTermin(c, ted);
+  // U vybraných dnů nemusí být první den tím zadaným, proto se i on hledá.
+  return dalsiTermin(c, c.opakovani === 'none' || c.zacatek > ted - TOLERANCE ? c.zacatek - 1 : ted);
 }
 
 // odeslano = termín, ke kterému už odešla notifikace. Brání dvojímu doručení.
 export function upozorneni(v, ted) {
-  if (!jeObjekt(v)) throw new Chyba('Neplatné upozornění.');
+  if (!jeObjekt(v)) throw new Chyba('Neplatná událost.');
   const c = casovaCast(v);
   return {
     nazev: text(v.nazev, LIMITY.nazev, 'Název'),

@@ -38,7 +38,7 @@ Tvary:
 ```
 Seznam    { id, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
 Polozka   { key, nazev, mnozstvi|null, jednotka, splneno }
-Upozorneni{ id, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne,
+Upozorneni{ id, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
             sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
 ```
@@ -52,15 +52,20 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 
 ## První verze
 
-- Dvě záložky: **Seznamy** a **Upozornění**.
+- Dvě záložky: **Seznamy** a **Události** (v kódu a v API zůstává název `upozorneni`).
 - Seznamy: víc seznamů vedle sebe, v seznamu položky s množstvím a jednotkou.
+- Položky se samy řadí do regálů v pořadí z Kuchapky, splněné jsou zvlášť na konci.
+- Přidává se jedním polem, množství se přečte z textu („2 l mléko“).
+- Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Splněné položky jsou skryté; přepínač **Zobrazit splněné** je ukáže.
 - Seznam i upozornění jde označit jako sdílené → vznikne kód a odkaz k poslání.
 - Otevření odkazu na druhém telefonu ho k té věci připojí.
-- Upozornění s časem a opakováním (žádné, denně, týdně, měsíčně).
-- Push notifikace ve dvou případech:
+- Události s časem a opakováním: denně, v pracovní dny, týdně, každé 2 týdny, měsíčně, ročně,
+  nebo každých 1 až 99 dní, týdnů (i ve vybraných dnech), měsíců či let.
+- Push notifikace ve třech případech:
   1. přijde sdílený seznam nebo upozornění (odesílá se hned, bez plánovače),
-  2. nastal čas upozornění (odesílá `/api/tik`).
+  2. nastal čas upozornění (odesílá `/api/tik`),
+  3. někdo jiný přidal položku do sdíleného seznamu (od téhož telefonu nejvýš jednou za 10 minut).
 - Instalovatelná na plochu, funguje offline (kromě sdílených dat).
 
 ## Mimo rozsah
@@ -111,8 +116,15 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   neodškrtávají, posouvají se samy.
 - 2026-12-23: Telefon posílá serveru jednotlivé změny, ne celý seznam. Vyhrává tak
   poslední změna téže položky a souběžně přidané položky se neztratí.
+- 2026-12-24: Regály se počítají z názvu až při zobrazení a neukládají se. Důvod: funguje
+  to i pro dřív uložené a sdílené položky a formát dat se nemění. Oproti Kuchapce
+  přibyla Drogerie a porovnání bez háčků.
+- 2026-12-24: Formulář události ukazuje, kdy notifikace přijde, stejným výpočtem jako uložení.
 
 ## Později
+
+- Ruční přeřazení položky do jiného regálu a vlastní pořadí regálů.
+- Nabídka často kupovaných položek.
 
 - Změny sdíleného seznamu bez připojení (teď se odmítnou s hláškou).
 - Hromadné smazání splněných položek.

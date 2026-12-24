@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seznamy</title>
-<meta name="description" content="Sdílené nákupní seznamy a upozornění.">
-<meta name="theme-color" content="#e4ebf3" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#101a2b" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Sdílené nákupní seznamy a události s upozorněním.">
+<meta name="theme-color" content="#f1f3f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10151f" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/ikony/192.png">
@@ -38,16 +38,18 @@
 
   <section id="s-seznamy" hidden>
     <nav class="ouska" id="ouska" aria-label="Seznamy"></nav>
-    <div class="sesit" id="seznam-list" hidden>
-      <div class="zahlavi"><h2 id="seznam-nazev"></h2><button class="jen-ikona" type="button" id="b-moznosti" aria-label="Možnosti seznamu"><svg class="ikona" aria-hidden="true"><use href="#i-tecky"/></svg></button></div>
-      <p class="potiz" id="seznam-potiz" role="status" hidden></p>
+    <div id="seznam-list" hidden>
       <form id="f-pridat" class="pridat" autocomplete="off">
-        <input name="nazev" maxlength="100" required aria-label="Položka" placeholder="Nová položka" enterkeyhint="done">
-        <input name="mnozstvi" inputmode="decimal" maxlength="9" aria-label="Množství" placeholder="Množství">
-        <select name="jednotka" aria-label="Jednotka"></select>
-        <button class="hlavni" type="submit">Přidat</button>
+        <input name="nazev" maxlength="120" aria-label="Přidat položku" placeholder="Přidat, např. 2 l mléko" enterkeyhint="done">
+        <button class="hlavni" type="submit" aria-label="Přidat"><svg class="ikona" aria-hidden="true"><use href="#i-plus"/></svg></button>
       </form>
-      <ul class="radky" id="polozky"></ul>
+      <div class="zahlavi">
+        <h2 id="seznam-nazev"></h2>
+        <button type="button" class="tiche" id="b-sdilet"><svg class="ikona" aria-hidden="true"><use href="#i-lide"/></svg><span></span></button>
+        <button class="jen-ikona" type="button" id="b-moznosti" aria-label="Možnosti seznamu"><svg class="ikona" aria-hidden="true"><use href="#i-tecky"/></svg></button>
+      </div>
+      <p class="potiz" id="seznam-potiz" role="status" hidden></p>
+      <div id="polozky"></div>
       <p class="prazdno" id="polozky-prazdno"></p>
     </div>
     <div class="uvod" id="seznam-uvod" hidden>
@@ -59,18 +61,16 @@
   </section>
 
   <section id="s-upozorneni" hidden>
-    <button class="hlavni siroke" type="button" id="b-nove-upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-plus"/></svg>Nové upozornění</button>
-    <div class="sesit" id="upozorneni-list">
-      <ul class="radky" id="upozorneni"></ul>
-      <p class="prazdno" id="upozorneni-prazdno"></p>
-    </div>
+    <button class="hlavni siroke" type="button" id="b-nove-upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-plus"/></svg>Nová událost</button>
+    <div id="upozorneni"></div>
+    <p class="prazdno" id="upozorneni-prazdno"></p>
     <label class="prepinac" id="l-splnene-u"><input type="checkbox" role="switch" id="splnene-u"><span></span></label>
   </section>
 </main>
 
 <nav class="zalozky" aria-label="Hlavní">
   <button type="button" data-zalozka="seznamy"><svg class="ikona" aria-hidden="true"><use href="#i-seznam"/></svg>Seznamy</button>
-  <button type="button" data-zalozka="upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-zvonek"/></svg>Upozornění</button>
+  <button type="button" data-zalozka="upozorneni"><svg class="ikona" aria-hidden="true"><use href="#i-zvonek"/></svg>Události</button>
 </nav>
 
 <div id="hlaska" class="hlaska" role="status" hidden></div>

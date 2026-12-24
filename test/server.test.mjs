@@ -120,6 +120,27 @@ function sada(nazev, pripravUloziste) {
       assert.equal((await volej('POST', 'poslat', { kod: b.kod, pres: a.kod, komu: ID(9), od: 'x' })).status, 404);
     });
 
+    test('přidaná položka: ostatní dostanou zprávu, celý nákup jen jednu', async () => {
+      const { kod } = await novySeznam();
+      await prihlas(1, kod); await prihlas(2, kod);
+      const pridej = (n, od, dalsi) => volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(n), od: { id: ID(od), jmeno: `Telefon ${od}` }, ...dalsi });
+      await pridej(1, 1); await pridej(1, 1); await pridej(2, 1);
+      assert.deepEqual(zpravy, [{ kam: '2', titul: 'Nákup', text: 'Přibylo: Věc 1 (Telefon 1)', url: `/#kod=${kod}`, tag: kod }]);
+      await pridej(3, 2);
+      assert.deepEqual(zpravy.map((z) => z.kam), ['2', '1']);
+      ted += 11 * 60e3;
+      await pridej(4, 1, { tise: true });
+      await volej('POST', `sdilene/${kod}`, { op: 'splnit', key: 'polozka1', splneno: true, od: { id: ID(1), jmeno: 'x' } });
+      assert.equal(zpravy.length, 2);
+      await pridej(5, 1);
+      assert.equal(zpravy.length, 3);
+      // Nedoručitelná zpráva ani chybný odesílatel nesmí shodit uložení.
+      ted += 11 * 60e3; stavPush = () => 503;
+      assert.equal((await pridej(6, 1)).status, 200);
+      assert.equal((await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(7), od: 'nesmysl' })).data.polozky.length, 7);
+      assert.equal((await volej('GET', `sdilene/${kod}`)).oznameno, undefined);
+    });
+
     test('registrace: opakovaná nepřidá duplicitu, odhlášení ji odebere', async () => {
       const { kod } = await novySeznam();
       await prihlas(1, kod); await prihlas(1, kod);

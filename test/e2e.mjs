@@ -57,11 +57,11 @@ const cekejNa = async (f, ocekavano, co) => {
 };
 const krok = async (nazev, f) => { await f(); console.log('ok  ', nazev); };
 async function pridej(p, nazev, mnozstvi = '', jednotka = '') {
-  await p.fill('#f-pridat [name=nazev]', nazev);
-  await p.fill('#f-pridat [name=mnozstvi]', mnozstvi);
-  await p.selectOption('#f-pridat [name=jednotka]', jednotka);
+  await p.fill('#f-pridat [name=nazev]', [mnozstvi, jednotka, nazev].filter(Boolean).join(' '));
   await p.click('#f-pridat [type=submit]');
 }
+const radek = (p, nazev) => p.locator('#polozky li').filter({ hasText: nazev });
+const regaly = (p) => p.locator('#polozky h3').allTextContents();
 const probud = (p) => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
 try {
@@ -79,24 +79,22 @@ try {
     await pridej(a.p, 'Brambory', '2', 'kg');
     await pridej(a.p, '<img src=x onerror=alert(1)>');
     await cekejNa(() => nazvy(a.p), ['Mléko', 'Žitný chléb', 'Brambory', '<img src=x onerror=alert(1)>']);
+    assert.deepEqual(await regaly(a.p), ['Mléčné a chlazené', 'Pečivo', 'Ovoce a zelenina', 'Ostatní']);
     assert.equal(await a.p.locator('#polozky .mnozstvi').first().textContent(), '1,5 l');
-    await pridej(a.p, 'Rýže', 'dva');
-    assert.match(await a.p.textContent('#hlaska'), /Množství/);
-    assert.equal(await a.p.inputValue('#f-pridat [name=nazev]'), 'Rýže');
-    await a.p.fill('#f-pridat [name=nazev]', ''); await a.p.fill('#f-pridat [name=mnozstvi]', '');
   });
 
   await krok('splněná zmizí, přepínač ji ukáže, smazání a vrácení', async () => {
-    await a.p.click('#polozky li:nth-child(2) label');
+    await radek(a.p, 'Žitný chléb').locator('label').click();
     await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', '<img src=x onerror=alert(1)>']);
     await a.p.click('#l-splnene-s');
     await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', '<img src=x onerror=alert(1)>', 'Žitný chléb']);
-    await a.p.click('#polozky li:nth-child(3) > button');
+    assert.equal((await regaly(a.p)).at(-1), 'Splněné');
+    await radek(a.p, '<img').locator('button').click();
     await a.p.click('dialog .nebezpecne');
     await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', 'Žitný chléb']);
     await a.p.click('#hlaska button');
     await cekejNa(async () => (await nazvy(a.p)).length, 4);
-    await a.p.click('#polozky li:nth-child(3) > button');
+    await radek(a.p, '<img').locator('button').click();
     await a.p.click('dialog .nebezpecne');
     await a.p.reload();
     await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', 'Žitný chléb'], 'po načtení znovu');
@@ -104,7 +102,7 @@ try {
 
   await krok('sdílení odkazem, změna se projeví na obou stranách', async () => {
     await a.p.click('#b-moznosti');
-    await a.p.getByRole('button', { name: 'Sdílet seznam' }).click();
+    await a.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
     await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
     kod = (await a.p.textContent('.kod')).replace(/-/g, '');
     assert.equal(kod.length, 12);
@@ -115,11 +113,11 @@ try {
     await b.p.goto(`${web.adresa}/#kod=${kod}`);
     await cekejNa(() => nazvy(b.p), ['Mléko', 'Brambory']);
     await pridej(b.p, 'Káva', '1', 'bal.');
-    await b.p.click('#polozky li:nth-child(1) label');
-    await cekejNa(() => nazvy(b.p), ['Brambory', 'Káva']);
+    await radek(b.p, 'Mléko').locator('label').click();
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
     await b.p.waitForTimeout(300);
     await probud(a.p);
-    await cekejNa(() => nazvy(a.p), ['Brambory', 'Káva', 'Mléko', 'Žitný chléb']);
+    await cekejNa(() => nazvy(a.p), ['Káva', 'Brambory', 'Mléko', 'Žitný chléb']);
     await b.p.reload();
     assert.equal(await b.p.locator('#ouska button').count(), 2, 'druhé otevření nepřidá kopii');
   });
@@ -134,7 +132,7 @@ try {
     await a.p.fill('dialog [name=nazev]', 'Drogerie');
     await a.p.click('dialog [type=submit]');
     await a.p.click('#b-moznosti');
-    await a.p.getByRole('button', { name: 'Sdílet seznam' }).click();
+    await a.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
     await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
     await a.p.getByRole('button', { name: /Poslat do telefonu/ }).click();
     await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul]), [['B', 'Sdílený seznam']]);
@@ -160,15 +158,28 @@ try {
       await a.p.click('#b-nove-upozorneni');
       await a.p.fill('dialog [name=nazev]', nazev);
       await a.p.fill('dialog [name=datum]', datum); await a.p.fill('dialog [name=cas]', cas);
-      await a.p.selectOption('dialog [name=opakovani]', opakovani);
+      await a.p.check(`dialog [name=opakovani][value="${opakovani}"]`);
       await a.p.click('dialog [type=submit]');
     };
     await nove('Minulost', '2020-01-01', '08:00', 'none');
     assert.match(await a.p.textContent('dialog .chyba'), /uplynul/);
     await a.p.click('dialog header button');
+    await a.p.click('#b-nove-upozorneni');
+    await a.p.fill('dialog [name=datum]', zitra); await a.p.fill('dialog [name=cas]', '08:00');
+    await a.p.check('dialog [value=jine]');
+    await a.p.fill('dialog [name=pocet]', '2'); await a.p.selectOption('dialog [name=obdobi]', 't');
+    await a.p.check('dialog [name=den][value="1"]'); await a.p.check('dialog [name=den][value="4"]');
+    assert.match(await a.p.textContent('.shrnuti'), /pak každé 2 týdny: po, čt\.$/);
+    await snimek(a.p, '10-jine');
+    await a.p.fill('dialog [name=pocet]', '0');
+    assert.match(await a.p.textContent('.shrnuti'), /1 do 99/);
+    await a.p.check('dialog [value=denne]');
+    assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 8:00, pak denně.');
+    await snimek(a.p, '09-udalost');
+    await a.p.click('dialog header button');
     await nove('Léky', zitra, '08:00', 'denne');
     await nove('Vynést popelnici', zitra, '18:30', 'tydne');
-    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['zítra 8:00 · denně', 'zítra 18:30 · týdně']);
+    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['8:00 · denně', '18:30 · týdně']);
     await cekejNa(() => a.p.evaluate(() => JSON.parse(localStorage.seznamy_upozorneni).every((u) => u.synchr === u.zmeneno)), true, 'kopie na serveru');
     await a.p.waitForTimeout(300);
     await snimek(a.p, '03-upozorneni');
@@ -186,7 +197,7 @@ try {
     await a.p.click('dialog [type=submit]');
     await cekejNa(async () => (await a.p.locator('#upozorneni .nazev').allTextContents())[0], 'Léky ráno');
     await a.p.click('#upozorneni li:nth-child(1) > button');
-    await a.p.getByRole('button', { name: 'Sdílet upozornění' }).click();
+    await a.p.getByRole('button', { name: 'Sdílet událost' }).click();
     await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
     const k = await a.p.textContent('.kod');
     await a.p.click('dialog header button');
@@ -199,6 +210,24 @@ try {
     await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), ['Léky ráno']);
     await b.p.click('#upozorneni label');
     await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), []);
+    // Nová událost se dá sdílet rovnou a její vlastní opakování přežije úpravu.
+    await a.p.click('#b-nove-upozorneni');
+    await a.p.fill('dialog [name=nazev]', 'Kroužek');
+    await a.p.check('dialog [value=jine]'); await a.p.selectOption('dialog [name=obdobi]', 't');
+    await a.p.check('dialog [name=den][value="2"]');
+    await a.p.getByRole('button', { name: 'Vytvořit a sdílet' }).click();
+    const k2 = await a.p.textContent('.kod');
+    await a.p.click('dialog header button');
+    await b.p.goto(`${web.adresa}/#kod=${k2.replace(/-/g, '')}`);
+    await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), ['Kroužek']);
+    await b.p.click('#upozorneni li > button');
+    assert.equal(await b.p.isChecked('dialog [name=den][value="2"]'), true);
+    assert.equal(await b.p.inputValue('dialog [name=pocet]'), '3');
+    await b.p.click('dialog header button');
+    await b.p.click('#upozorneni label');
+    await b.p.waitForTimeout(300);
+    await probud(a.p);
+    await cekejNa(async () => (await a.p.locator('#upozorneni .nazev').allTextContents()).includes('Kroužek'), false);
     await b.p.waitForTimeout(300);
     await probud(a.p);
     await cekejNa(() => a.p.locator('#upozorneni .nazev').allTextContents(), ['Vynést popelnici']);
@@ -207,15 +236,21 @@ try {
   await krok('bez připojení: aplikace se otevře, sdílený seznam zůstane vidět s hláškou', async () => {
     await b.p.click('[data-zalozka=seznamy]');
     await b.p.click('#ouska button:nth-child(1)');
-    await cekejNa(() => nazvy(b.p), ['Brambory', 'Káva']);
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
+    zpravy.length = 0;
+    posunHodin += 11 * 60_000; // Kávu přidal B před chvílí, platí odstup mezi zprávami
+    await pridej(b.p, 'Med');
+    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul, /^Přibylo: Med/.test(z.text)]), [['A', 'Nákup', true]]);
+    await radek(b.p, 'Med').locator('button').click(); await b.p.click('dialog .nebezpecne');
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
     await b.ctx.setOffline(true);
     await b.p.reload();
-    await cekejNa(() => nazvy(b.p), ['Brambory', 'Káva']);
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
     await cekejNa(() => b.p.isVisible('#seznam-potiz'), true);
     assert.match(await b.p.textContent('#seznam-potiz'), /Bez připojení/);
     await b.p.click('#polozky label >> nth=0');
     await cekejNa(async () => /Změna se neuložila/.test(await b.p.textContent('#hlaska')), true);
-    await cekejNa(() => nazvy(b.p), ['Brambory', 'Káva'], 'neuložená změna se vrátí');
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory'], 'neuložená změna se vrátí');
     await snimek(b.p, '04-offline');
     await b.p.click('[data-f=novy]');
     await b.p.fill('dialog [name=nazev]', 'Místní');
@@ -277,7 +312,7 @@ try {
     await p.click('#b-nove-upozorneni');
     await p.fill('dialog [name=nazev]', nazev);
     await p.fill('dialog [name=datum]', datum); await p.fill('dialog [name=cas]', cas);
-    await p.selectOption('dialog [name=opakovani]', opakovani);
+    await p.check(`dialog [name=opakovani][value="${opakovani}"]`);
     await p.click('dialog [type=submit]');
   };
 
@@ -289,7 +324,7 @@ try {
     await pridej(d.p, 'Hlína');
     await zpomal(d.ctx, 500);
     await d.p.click('#b-moznosti');
-    await d.p.getByRole('button', { name: 'Sdílet seznam' }).click();
+    await d.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
     await d.p.getByRole('button', { name: 'Vytvořit kód' }).click();
     await d.p.click('dialog header button');
     await pridej(d.p, 'Semínka');

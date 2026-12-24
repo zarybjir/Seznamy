@@ -35,6 +35,7 @@ function platnyKod(v) {
   return k;
 }
 
+const OZNAMENI_ODSTUP = 10 * MINUTA;
 const klicTerminu = (kdy, kod) => `${String(kdy).padStart(15, '0')}_${kod}`;
 const ceka = (u) => !u.splneno && u.odeslano !== u.kdy;
 
@@ -70,15 +71,16 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
 
   // Nový termín se do rejstříku zapisuje dřív než data a starý se maže až po nich.
   // Přerušený zápis tak nechá nanejvýš přebytečný záznam, který tik uklidí.
-  async function zmenZaznam(kod, zmena) {
+  async function zmenZaznam(kod, zmena, priZmene) {
     let stary = null;
     const novy = await zmen(sdilene, kod, async (z) => {
       if (!z) throw new Chyba('Pod tímto kódem nic není.', 404);
       const data = zmena(z);
       if (data === undefined) return undefined;
+      const oznameno = priZmene?.(z, data);
       stary = z;
       if (z.typ === 'upozorneni' && ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
-      return { ...z, data };
+      return oznameno ? { ...z, data, oznameno } : { ...z, data };
     });
     if (stary?.typ === 'upozorneni' && (!ceka(novy.data) || novy.data.kdy !== stary.data.kdy)) {
       await terminy.delete(klicTerminu(stary.data.kdy, kod));
@@ -91,12 +93,12 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   }
 
   // Vrátí počet doručených a id telefonů, u kterých má smysl zkusit to znovu.
-  async function posliNa(kod, cile, zprava) {
+  async function posliNa(kod, cile, zprava, pokusu = 2) {
     const mrtve = [];
     const docasne = [];
     let doruceno = 0;
     await Promise.all(cile.map(async (t) => {
-      for (let pokus = 0; pokus < 2; pokus++) {
+      for (let pokus = 0; pokus < pokusu; pokus++) {
         if (pokus) await new Promise((r) => setTimeout(r, 400));
         let status = 0;
         try { status = await posli(t.sub, zprava); } catch (e) { console.error('push', e.message); }
@@ -154,8 +156,8 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   }
 
   async function cti(kod) {
-    const [z, tel] = await Promise.all([nacti(kod), telefony(kod)]);
-    return { ...z, telefony: tel.map(({ id, jmeno }) => ({ id, jmeno })) };
+    const [{ typ, data }, tel] = await Promise.all([nacti(kod), telefony(kod)]);
+    return { typ, data, telefony: tel.map(({ id, jmeno }) => ({ id, jmeno })) };
   }
 
   async function smaz(kod) {
@@ -199,16 +201,42 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const cil = tel.find((t) => t.id === telo.komu);
     if (!cil) throw new Chyba('Telefon nemá zapnuté notifikace.', 404);
     const { doruceno } = await posliNa(pres, [cil], {
-      titul: z.typ === 'seznam' ? 'Sdílený seznam' : 'Sdílené upozornění',
+      titul: z.typ === 'seznam' ? 'Sdílený seznam' : 'Sdílená událost',
       text: `${z.data.nazev} (od: ${od})`, url: `/#kod=${kod}`, tag: kod,
     });
     if (!doruceno) throw new Chyba('Notifikaci se nepodařilo doručit.', 502);
     return { ok: true };
   }
 
+  // Změna sdíleného záznamu. O přidané položce se dozvědí ostatní telefony, ale při
+  // psaní celého nákupu jen jednou: další zpráva od téhož telefonu až po odstupu.
+  async function zmenSdilene(kod, op) {
+    let nazev = null;
+    const { typ, data } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()), (z, nova) => {
+      nazev = null; // funkce může při souběhu proběhnout víckrát
+      const od = op.od?.id;
+      if (op.op !== 'pridat' || op.tise || typeof od !== 'string' || !/^[a-z0-9]{8,40}$/.test(od)) return undefined;
+      if (nova.polozky.length === z.data.polozky.length) return undefined; // opakovaný požadavek
+      const oznameno = Object.fromEntries(Object.entries(z.oznameno ?? {}).filter(([, t]) => t > ted() - OZNAMENI_ODSTUP));
+      if (oznameno[od]) return undefined;
+      nazev = nova.polozky.at(-1).nazev;
+      return { ...oznameno, [od]: ted() };
+    });
+    if (nazev) {
+      // Změna už je uložená, takže neúspěšná notifikace nesmí vrátit chybu.
+      try {
+        const cile = (await telefony(kod)).filter((t) => t.id !== op.od.id);
+        await posliNa(kod, cile, {
+          titul: data.nazev, text: `Přibylo: ${nazev} (${text(op.od.jmeno, 40, 'Název telefonu')})`, url: `/#kod=${kod}`, tag: kod,
+        }, 1);
+      } catch (e) { console.error('oznámení položky', e.message); }
+    }
+    return { typ, data };
+  }
+
   async function posliTermin(kod, cile, nazev, kdy, pokus) {
     const { doruceno, docasne } = await posliNa(kod, cile, {
-      titul: nazev, text: 'Nastal čas upozornění.', url: '/#upozorneni', tag: kod,
+      titul: nazev, text: 'Nastal čas události.', url: '/#upozorneni', tag: kod,
     });
     const priste = ted() + odstup(pokus);
     if (docasne.length && priste < kdy + ZNOVU_NEJDELE) {
@@ -303,8 +331,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         case 'GET': return cti(kod);
         case 'POST': {
           const op = await telo(req);
-          const { typ, data } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()));
-          return { typ, data };
+          return zmenSdilene(kod, op);
         }
         case 'DELETE': return smaz(kod);
       }
