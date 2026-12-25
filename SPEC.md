@@ -26,44 +26,56 @@ Omezení, se kterými se počítá:
 
 | co | kde | pozn. |
 |---|---|---|
-| seznamy a upozornění, nesdílené | localStorage telefonu | klíče `seznamy_*` |
-| sdílené seznamy a upozornění | Netlify Blobs, store `sdilene` | klíčem je kód |
+| nesdílené skupiny a jejich obsah | localStorage telefonu | klíče `seznamy_*` |
+| sdílené skupiny, jejich seznamy a upozornění | Netlify Blobs, store `sdilene` | klíčem je kód; každý záznam má vlastní, uživatel vidí jen kód skupiny |
 | kopie nesdílených upozornění | Netlify Blobs, store `sdilene` | jen při zapnutých notifikacích, pod vlastním kódem, který zná jen daný telefon; po splnění se maže |
 | rejstřík termínů | Netlify Blobs, store `terminy` | klíčem je čas a kód; tik díky němu nečte všechny záznamy |
-| registrace telefonů pro push | Netlify Blobs, store `push` | klíčem je kód seznamu |
+| registrace telefonů pro push | Netlify Blobs, store `push` | klíčem je kód skupiny |
 | VAPID klíče | proměnné prostředí na Netlify | nikdy v repozitáři |
 
 Tvary:
 
 ```
-Seznam    { id, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
+Skupina   { id, nazev, sdilenyKod|null, telefony, aktivni, zmeneno }
+Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
 Polozka   { key, nazev, mnozstvi|null, jednotka, splneno }
-Upozorneni{ id, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
+Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
             sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
 ```
+
+Na serveru má skupina `{ nazev, cleni: [{ kod, typ }], zmeneno }` a její seznamy
+a upozornění nesou pole `skupina` s jejím kódem. `sdilenyKod` seznamu a upozornění je
+jejich vlastní kód na serveru. `odesilani` je kód a obsah záznamu, který do sdílené
+skupiny teprve odchází, `prevest` je kód z doby před skupinami, který na převod čeká.
 
 `zacatek` je první zadaný termín, další se vždy počítají od něj v pásmu `pasmo`.
 `odeslano` je termín, ke kterému už notifikace odešla. `pushKod` je kód kopie
 nesdíleného upozornění na serveru, `synchr` je její poslední odeslaná verze.
 
-Citlivost: nic citlivého, ale kód seznamu je jediné heslo — kdo ho má, vidí i mění.
+Citlivost: nic citlivého, ale kód skupiny je jediné heslo — kdo ho má, vidí i mění.
 Proto 60 bitů entropie a nikdy se nezkracuje.
 
 ## První verze
 
 - Dvě záložky: **Seznamy** a **Události** (v kódu a v API zůstává název `upozorneni`).
+- **Skupiny**: pojmenované, každá má vlastní seznamy a události. Sdílí se vždy celá
+  skupina a co v ní vznikne, mají hned všichni. Na Událostech jde zobrazit vše, nebo jednu skupinu.
+- Seznam i událost jde přesunout do jiné skupiny. Smazání ve sdílené skupině platí pro
+  všechny, opuštění skupiny jen pro daný telefon.
 - Seznamy: víc seznamů vedle sebe, v seznamu položky s množstvím a jednotkou.
-- Položky se samy řadí do regálů v pořadí z Kuchapky, splněné jsou zvlášť na konci.
+- Položky se samy řadí do regálů v pořadí z Kuchapky.
 - Přidává se jedním polem, množství se přečte z textu („2 l mléko“).
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
-- Splněné položky jsou skryté; přepínač **Zobrazit splněné** je ukáže.
-- Seznam i upozornění jde označit jako sdílené → vznikne kód a odkaz k poslání.
-- Otevření odkazu na druhém telefonu ho k té věci připojí.
+- Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
+  škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
+- Splněné události jsou skryté; přepínač **Zobrazit splněné** je ukáže.
+- Skupinu jde označit jako sdílenou → vznikne kód a odkaz k poslání.
+- Otevření odkazu na druhém telefonu ho ke skupině připojí.
 - Události s časem a opakováním: denně, v pracovní dny, týdně, každé 2 týdny, měsíčně, ročně,
   nebo každých 1 až 99 dní, týdnů (i ve vybraných dnech), měsíců či let.
 - Push notifikace ve třech případech:
-  1. přijde sdílený seznam nebo upozornění (odesílá se hned, bez plánovače),
+  1. přijde sdílená skupina nebo v ní někdo založí seznam či událost (odesílá se hned, bez plánovače),
   2. nastal čas upozornění (odesílá `/api/tik`),
   3. někdo jiný přidal položku do sdíleného seznamu (odesílá se hned, položky od téhož telefonu z 10 minut se skládají do jedné zprávy).
 - Instalovatelná na plochu, funguje offline (kromě sdílených dat).
@@ -72,22 +84,23 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 
 - Jakákoli změna v Kuchapce.
 - Účty, přihlašování, hesla.
-- Sdílení jednotlivých položek — sdílí se vždy celý seznam.
+- Sdílení jednotlivých seznamů, událostí nebo položek — sdílí se vždy celá skupina.
 - Widget na plochu iPhonu.
 - Jiné typy seznamů než nákupní (struktura to ale nesmí zabetonovat).
 
 ## Hotovo znamená
 
 - [ ] Appka jde přidat na plochu a otevře se bez lišty prohlížeče — ověřit na iPhonu i Pixelu.
-- [x] Položka jde přidat, odškrtnout, smazat; splněná zmizí a přepínač ji vrátí — ověřit v prohlížeči.
-- [ ] Seznam označený jako sdílený jde otevřít odkazem na druhém telefonu a změna se tam projeví.
-- [ ] Při přijetí sdíleného seznamu přijde druhému telefonu notifikace — ověřit na skutečném telefonu.
+- [x] Položka jde přidat, odškrtnout, smazat; odškrtnutá zůstane škrtnutá a Vyprázdnit seznam ji smaže — ověřit v prohlížeči.
+- [ ] Skupina označená jako sdílená jde otevřít odkazem na druhém telefonu a změna se tam projeví.
+- [ ] Při přijetí sdílené skupiny přijde druhému telefonu notifikace — ověřit na skutečném telefonu.
 - [ ] Upozornění nastavené na čas doručí notifikaci; opakované se posune na další termín — ověřit skriptem i reálně.
 - [x] API odmítne neplatný kód, prázdný název, přerostlý vstup — ověřit skriptem proti podstrčenému úložišti.
 
 ## Okrajové případy
 
 - Výpadek sítě: lokální data fungují dál, sdílená ukážou hlášku, ne prázdný seznam.
+- Nový seznam nebo událost ve sdílené skupině bez připojení: v telefonu je hned, na server odejde později.
 - Dva telefony mění totéž: zápis je read-modify-write, vyhrává poslední. Pro rodinný seznam stačí.
 - Odmítnuté svolení k notifikacím: appka funguje, jen upozorní v UI, že push nejde.
 - Telefon odhlášený z pushe (vypršelá registrace): server ji po chybě 410 smaže.
@@ -123,14 +136,33 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - 2026-12-25: Oznamuje se každá přidaná položka, ne jen první za 10 minut. Další zpráva
   nahradí předchozí, vyjmenuje celou dávku a zvuk má jen první. Důvod: zadání; dřív se
   druhá a další položka neoznámila vůbec.
+- 2026-12-25: Sdílí se skupiny, ne jednotlivé seznamy a události. Důvod: zadání. Seznamy
+  a události skupiny zůstaly na serveru samostatnými záznamy, aby se daly měnit souběžně;
+  skupina drží jen jejich výčet. Telefony se k notifikacím hlásí jen u skupiny, takže nový
+  seznam nebo událost upozorní i telefon, na kterém appka není otevřená.
+- 2026-12-25: Dřívější data: každý seznam a každá sdílená událost dostane vlastní skupinu
+  se stejným názvem a sdílením, nesdílené události jsou spolu v „Osobní“. Skupinu
+  k dřívějšímu kódu přiděluje server (`/api/prevest`), aby ji oba telefony dostaly stejnou.
+  Dřív rozeslané kódy a odkazy fungují dál a vedou do skupiny.
+- 2026-12-25: Záznam z doby před skupinami, který na serveru už není, z telefonu zmizí
+  s hláškou. Znamená to, že ho druhý telefon s novější verzí smazal nebo přesunul; ponechaná
+  kopie by byla zastaralá a událost by se ohlašovala dvakrát.
+- 2026-12-25: Přesun mezi sdílenými skupinami dělá server (`/api/presun`) a záznamu zůstává
+  kód. Důvod: kopírování a mazání z telefonu by mohlo smazat změny, které telefon ještě
+  nenačetl. Přesun ze sdílené skupiny proto jde jen s připojením.
+- 2026-12-25: Kód seznamu nebo události (odkaz v notifikaci, kód z doby před skupinami) vede
+  do skupiny, ve které záznam právě je, i po přesunu. Kdo ho má, může se k ní připojit.
+  Důvod: telefon s dřívější verzí tak své seznamy najde. Pro víc než dva lidi by bylo
+  potřeba to omezit.
+- 2026-12-25: Odškrtnutá položka se neskrývá, jen se škrtne; maže ji Vyprázdnit seznam.
+  Důvod: zadání.
 
 ## Později
 
 - Ruční přeřazení položky do jiného regálu a vlastní pořadí regálů.
 - Nabídka často kupovaných položek.
 
-- Změny sdíleného seznamu bez připojení (teď se odmítnou s hláškou).
-- Hromadné smazání splněných položek.
+- Změny položek sdíleného seznamu bez připojení (teď se odmítnou s hláškou).
 - Widget na plochu iPhonu nad sdíleným seznamem.
 - Tlačítko v Kuchapce, které pošle označené suroviny do seznamu.
 - Další typy seznamů (úkoly, balicí seznam).

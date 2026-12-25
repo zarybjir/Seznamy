@@ -14,6 +14,8 @@ export async function volej(metoda, cesta, telo) {
     throw Object.assign(new Chyba('Není připojení k serveru.', 0), { sit: true });
   }
   const json = await r.json().catch(() => null);
-  if (!r.ok || !json) throw new Chyba(json?.chyba ?? 'Server neodpověděl správně.', r.status);
+  // Odpověď, která není z našeho API (stránka hostingu), je výpadek, ať má jakýkoli
+  // stav. Skutečné 404 znamená smazaný záznam a podle něj se maže i v telefonu.
+  if (!r.ok || !json) throw new Chyba(json?.chyba ?? 'Server neodpověděl správně.', json?.chyba ? r.status : 503);
   return json;
 }

@@ -35,6 +35,10 @@
 
 <main>
   <div id="banner"></div>
+  <div class="skupiny" id="r-skupiny">
+    <nav id="skupiny" aria-label="Skupiny"></nav>
+    <button class="jen-ikona" type="button" id="b-skupina" aria-label="Možnosti skupiny"><svg class="ikona" aria-hidden="true"><use href="#i-tecky"/></svg></button>
+  </div>
 
   <section id="s-seznamy" hidden>
     <nav class="ouska" id="ouska" aria-label="Seznamy"></nav>
@@ -45,19 +49,18 @@
       </form>
       <div class="zahlavi">
         <h2 id="seznam-nazev"></h2>
-        <button type="button" class="tiche" id="b-sdilet"><svg class="ikona" aria-hidden="true"><use href="#i-lide"/></svg><span></span></button>
         <button class="jen-ikona" type="button" id="b-moznosti" aria-label="Možnosti seznamu"><svg class="ikona" aria-hidden="true"><use href="#i-tecky"/></svg></button>
       </div>
       <p class="potiz" id="seznam-potiz" role="status" hidden></p>
       <div id="polozky"></div>
       <p class="prazdno" id="polozky-prazdno"></p>
+      <button class="siroke" type="button" id="b-vyprazdnit"></button>
     </div>
     <div class="uvod" id="seznam-uvod" hidden>
-      <p>V telefonu zatím není žádný seznam.</p>
-      <button class="hlavni" type="button" id="b-prvni">Nový seznam</button>
+      <p></p>
+      <button class="hlavni" type="button" id="b-prvni"></button>
       <button type="button" id="b-prvni-kod">Připojit kódem</button>
     </div>
-    <label class="prepinac" id="l-splnene-s"><input type="checkbox" role="switch" id="splnene-s"><span></span></label>
   </section>
 
   <section id="s-upozorneni" hidden>

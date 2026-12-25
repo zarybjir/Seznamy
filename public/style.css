@@ -39,6 +39,17 @@ button:disabled { opacity: .55; cursor: default; }
 input:not([type=checkbox]), select { width: 100%; min-width: 0; min-height: 2.75rem; padding: .5rem .75rem; border: 1px solid var(--pole-okraj); border-radius: .75rem; background: var(--pole); }
 ::placeholder { color: var(--tlumeny); opacity: 1; }
 
+/* Skupina je nadřazená: podtržené záložky, pod nimi ouška jejích seznamů. */
+.skupiny { display: flex; align-items: center; margin-bottom: .75rem; border-bottom: 1px solid var(--linka); }
+.skupiny nav { flex: 1; min-width: 0; display: flex; gap: 1.25rem; overflow-x: auto; scrollbar-width: none; }
+.skupiny nav::-webkit-scrollbar { display: none; }
+.skupiny nav button { flex: none; display: flex; align-items: center; gap: .4rem; max-width: 14rem; padding: .5rem 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--tlumeny); }
+.skupiny nav button:last-child { min-width: 2.75rem; justify-content: center; }
+.skupiny nav button[aria-current] { border-color: var(--modra); color: var(--inkoust); }
+.skupiny nav button:focus-visible { outline-offset: -3px; }
+.skupiny nav span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skupiny nav .ikona { width: 1.25rem; height: 1.25rem; }
+
 /* Ouška seznamů navazují na papír pod nimi. */
 .ouska { display: flex; gap: .5rem; overflow-x: auto; scrollbar-width: none; padding: .25rem 1rem .75rem; margin-inline: -1rem; }
 .ouska::-webkit-scrollbar { display: none; }
@@ -54,7 +65,6 @@ input:not([type=checkbox]), select { width: 100%; min-width: 0; min-height: 2.75
 .pridat button { flex: none; width: 3.25rem; padding: 0; display: grid; place-items: center; border-radius: .875rem; }
 .zahlavi { display: flex; align-items: center; gap: .25rem; padding-block: .5rem; }
 .zahlavi h2 { flex: 1; }
-.tiche { display: flex; align-items: center; gap: .4rem; border: 0; background: none; color: var(--modra); padding-inline: .5rem; }
 
 .skupina { --znacka: #7c8798; background: var(--papir); border-radius: 1rem; padding-bottom: .125rem; margin-bottom: .5rem; }
 .skupina h3 { display: flex; align-items: center; gap: .5rem; padding: .5rem 1rem 0; font-size: .875rem; font-weight: 650; color: var(--tlumeny); }
@@ -78,7 +88,8 @@ input:not([type=checkbox]), select { width: 100%; min-width: 0; min-height: 2.75
 .radky .nazev { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; font-size: 1.125rem; }
 .radky .mnozstvi { color: var(--tlumeny); font-variant-numeric: tabular-nums; }
 .radky small { flex-basis: 100%; font-size: .9375rem; font-weight: 400; color: var(--tlumeny); }
-.splneno .nazev { text-decoration: line-through; color: var(--tlumeny); }
+.splneno .nazev, .splneno .mnozstvi { text-decoration: line-through; color: var(--tlumeny); }
+#b-vyprazdnit { margin-block: .75rem; }
 .prazdno { padding: 1.5rem 1rem; text-align: center; color: var(--tlumeny); }
 .prazdno:empty { display: none; }
 .uvod { background: var(--papir); border-radius: 1rem; padding: 1.5rem; display: grid; gap: .75rem; }

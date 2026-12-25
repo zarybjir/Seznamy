@@ -1,6 +1,6 @@
 // Svolení k notifikacím a registrace telefonu u push služby.
 import { volej } from './api.js';
-import { jePrihlaseno, odhlasVse, stav, synchronizuj, uloz } from './data.js';
+import { jePrihlaseno, kodSkupiny, odhlasVse, stav, synchronizuj, uloz } from './data.js';
 import { Chyba } from './model.js';
 
 const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -32,7 +32,7 @@ async function prihlasTelefon() {
   Object.assign(stav.nastaveni, { push: true, sub: { endpoint, keys } });
   uloz();
   // Dřívější odhlášení téhož telefonu, které nestihlo odejít, už neplatí.
-  stav.uklid = stav.uklid.filter((u) => u.akce !== 'odhlasit' || !stav.seznamy.concat(stav.upozorneni).some((z) => z.sdilenyKod === u.kod));
+  stav.uklid = stav.uklid.filter((u) => u.akce !== 'odhlasit' || !stav.skupiny.some((g) => kodSkupiny(g) === u.kod));
   await synchronizuj();
 }
 

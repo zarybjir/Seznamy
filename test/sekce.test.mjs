@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doSkupin, KOUPENO, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
+import { doSkupin, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
 import { prectiPolozku } from '../public/js/vstup.js';
 
 const OCEKAVANO = {
@@ -21,7 +21,7 @@ for (const [sekce, nazvy] of Object.entries(OCEKAVANO)) {
 
 test('skupiny jdou trasou obchodem, splněné poslední, nic se neztratí', () => {
   const s = doSkupin([['jablka'], ['mléko'], ['sůl'], ['chleba', true], ['cosi']].map(([nazev, splneno = false]) => ({ nazev, splneno })));
-  assert.deepEqual(s.map((x) => x.sekce), ['Koření a dochucovadla', 'Mléčné a chlazené', 'Ovoce a zelenina', OSTATNI, KOUPENO]);
+  assert.deepEqual(s.map((x) => x.sekce), ['Koření a dochucovadla', 'Mléčné a chlazené', 'Pečivo', 'Ovoce a zelenina', OSTATNI]);
   assert.deepEqual(doSkupin([]), []);
 });
 

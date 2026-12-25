@@ -2,7 +2,7 @@
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
 import { dalsiTermin } from '../public/js/cas.js';
-import { Chyba, LIMITY, klic, novyKod, prectiKod, proved, seznam, text, upozorneni } from '../public/js/model.js';
+import { Chyba, LIMITY, klic, novyKod, prectiKod, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
 
 const MINUTA = 60_000;
 
@@ -91,6 +91,8 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   async function telefony(kod) {
     return (await push.get(kod, { type: 'json' })) ?? [];
   }
+  // Seznamy a události ve skupině vlastní registrace nemají, patří jim telefony skupiny.
+  const klicTelefonu = (kod, z) => z?.skupina ?? kod;
 
   // Vrátí počet doručených a id telefonů, u kterých má smysl zkusit to znovu.
   async function posliNa(kod, cile, zprava, pokusu = 2) {
@@ -126,6 +128,13 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   const telefon = (v) => ({ id: klic(v?.zarizeni), jmeno: text(v?.jmeno, 40, 'Název telefonu'), sub: registrace(v?.sub) });
 
   // --- cesty API ---
+  // Termín, který už telefon dostal z předchozího záznamu téže události, se znovu neoznamuje.
+  function prevezmiOdeslano(data, odeslano) {
+    if (!Number.isSafeInteger(odeslano) || data.kdy > odeslano) return;
+    data.odeslano = odeslano;
+    if (data.opakovani !== 'none') data.kdy = dalsiTermin(data, odeslano);
+  }
+
   // Kopie nesdíleného upozornění: kód volí telefon, takže opakovaný požadavek jen
   // aktualizuje tentýž záznam. Telefon se zapisuje první, aby upozornění nikdy
   // nečekalo na serveru bez příjemce.
@@ -133,6 +142,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const kod = platnyKod(telo.kod);
     if (telo.typ !== 'upozorneni') throw new Chyba('Neplatný typ.');
     const data = upozorneni(telo.data, ted());
+    prevezmiOdeslano(data, telo.data.odeslano);
     await pridejTelefon(kod, telefon(telo.telefon));
     if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
     const { modified } = await sdilene.setJSON(kod, { typ: 'upozorneni', data }, { onlyIfNew: true });
@@ -142,11 +152,131 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return { kod, ...z };
   }
 
+  const OVERENI = { seznam, upozorneni, skupina };
+  function over(typ, data) {
+    if (typeof typ !== 'string' || !Object.hasOwn(OVERENI, typ)) throw new Chyba('Neplatný typ.');
+    return OVERENI[typ](data, ted());
+  }
+
+  // Změna seznamu členů skupiny. `uprav` vrací nový seznam, nebo undefined beze změny.
+  const zmenCleny = (kod, uprav) => zmen(sdilene, kod, (z) => {
+    if (z?.typ !== 'skupina') throw new Chyba('Skupina už neexistuje.', 404);
+    const cleni = uprav(z.data.cleni);
+    return cleni && { ...z, data: { ...z.data, cleni, zmeneno: Math.max(ted(), z.data.zmeneno + 1) } };
+  });
+
+  // Vrátí true, když člen opravdu přibyl.
+  async function pridejClena(kodSkupiny, clen) {
+    let pridano = false;
+    await zmenCleny(kodSkupiny, (cleni) => {
+      pridano = false;
+      if (cleni.some((c) => c.kod === clen.kod)) return undefined;
+      if (cleni.length >= LIMITY.clenu) throw new Chyba(`Skupina má nejvýš ${LIMITY.clenu} seznamů a událostí.`);
+      pridano = true;
+      return [...cleni, clen];
+    });
+    return pridano;
+  }
+
+  // Záznam už je uložený, takže neúspěšná notifikace nesmí vrátit chybu.
+  async function oznamClena(kodSkupiny, kod, { typ, data }, od) {
+    if (!od) return;
+    try {
+      const cile = (await telefony(kodSkupiny)).filter((t) => t.id !== od.id);
+      await posliNa(kodSkupiny, cile, {
+        titul: (await nacti(kodSkupiny)).data.nazev,
+        text: `${typ === 'seznam' ? 'Nový seznam' : 'Nová událost'}: ${data.nazev} (${text(od.jmeno, 40, 'Název telefonu')})`,
+        url: `/#kod=${kod}`, tag: kod,
+      }, 1);
+    } catch (e) { console.error('oznámení ve skupině', e.message); }
+  }
+
+  // Přesun mezi sdílenými skupinami: záznam i jeho kód zůstává, mění se jen odkaz na
+  // skupinu. Patří tam, kam ukazuje; výčet členů se při přerušení smí opozdit.
+  async function presun(telo) {
+    const kod = platnyKod(telo.kod);
+    const cil = platnyKod(telo.skupina);
+    const z = await nacti(kod);
+    if (!z.skupina) throw new Chyba('Neplatný přesun.');
+    const pridano = await pridejClena(cil, { kod, typ: z.typ });
+    let puvodni = null;
+    const po = await zmen(sdilene, kod, (x) => {
+      if (!x) throw new Chyba('Pod tímto kódem nic není.', 404);
+      puvodni = x.skupina;
+      return x.skupina === cil ? undefined : { ...x, skupina: cil };
+    });
+    if (puvodni !== cil) await zmenCleny(puvodni, (cleni) => cleni.filter((c) => c.kod !== kod));
+    // Souběžný přesun zpátky mohl skupinu mezitím změnit. Ve výčtu musí být v té,
+    // na kterou záznam ukazuje, jinak by zmizel všem.
+    const nakonec = await sdilene.get(kod, { type: 'json' });
+    if (nakonec) await pridejClena(nakonec.skupina, { kod, typ: z.typ });
+    if (pridano) await oznamClena(cil, kod, po, telo.od);
+    return { kod, typ: po.typ, data: po.data };
+  }
+
+  // Seznam nebo událost ve skupině. Kód volí telefon, takže zopakovaný požadavek
+  // nevytvoří druhý záznam.
+  async function vytvorVeSkupine(telo) {
+    const kod = platnyKod(telo.kod);
+    const kodSkupiny = platnyKod(telo.skupina);
+    const { typ } = telo;
+    if (typ === 'skupina') throw new Chyba('Neplatný typ.');
+    const pushKod = telo.pushKod ? platnyKod(telo.pushKod) : null;
+    let data = over(typ, telo.data);
+    if ((await nacti(kodSkupiny)).typ !== 'skupina') throw new Chyba('Skupina už neexistuje.', 404);
+    if (typ === 'upozorneni') {
+      const kopie = pushKod && await sdilene.get(pushKod, { type: 'json' });
+      prevezmiOdeslano(data, kopie ? kopie.data.odeslano : telo.data.odeslano);
+      if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
+    }
+    const { modified } = await sdilene.setJSON(kod, { typ, data, skupina: kodSkupiny }, { onlyIfNew: true });
+    if (!modified) {
+      const z = await nacti(kod);
+      if (z.skupina !== kodSkupiny || z.typ !== typ) throw new Chyba('Kód už je obsazený.', 409);
+      data = z.data;
+    }
+    let pridano = false;
+    try { pridano = await pridejClena(kodSkupiny, { kod, typ }); } catch (e) {
+      if (e instanceof Chyba && e.status !== 409) await sdilene.delete(kod);
+      throw e;
+    }
+    // Kopie se maže hned tady, aby v jeden termín neodešly dvě notifikace.
+    if (pushKod && pushKod !== kod && !(await sdilene.get(pushKod, { type: 'json' }))?.skupina) await smaz(pushKod);
+    if (pridano) await oznamClena(kodSkupiny, kod, { typ, data }, telo.od);
+    return { kod, typ, data };
+  }
+
+  // Seznam nebo událost sdílené před zavedením skupin dostanou vlastní skupinu se
+  // stejným názvem a stejnými telefony. Ptá se na ni každý telefon zvlášť, a proto ji
+  // přiděluje server: první požadavek ji založí, další dostanou tutéž.
+  async function prevest(telo) {
+    const kod = platnyKod(telo.kod);
+    const z = await nacti(kod);
+    if (z.typ === 'skupina') return { kod };
+    if (z.skupina) return { kod: z.skupina };
+    const nova = novyKod(randomBytes(12));
+    const data = { ...skupina({ nazev: z.data.nazev }, ted()), cleni: [{ kod, typ: z.typ }] };
+    await sdilene.setJSON(nova, { typ: 'skupina', data }, { onlyIfNew: true });
+    for (const t of await telefony(kod)) await pridejTelefon(nova, t);
+    const po = await zmen(sdilene, kod, (x) => {
+      if (!x) throw new Chyba('Pod tímto kódem nic není.', 404);
+      return x.skupina ? undefined : { ...x, skupina: nova };
+    });
+    if (po.skupina !== nova) {
+      await Promise.all([sdilene.delete(nova), push.delete(nova)]);
+      return { kod: po.skupina };
+    }
+    // Telefon, který se přihlásil během převodu.
+    for (const t of await telefony(kod)) await pridejTelefon(nova, t);
+    await push.delete(kod);
+    return { kod: nova };
+  }
+
   async function vytvor(telo) {
+    if (telo.skupina !== undefined) return vytvorVeSkupine(telo);
     if (telo.kod !== undefined) return ulozKopii(telo);
     const { typ } = telo;
-    if (typ !== 'seznam' && typ !== 'upozorneni') throw new Chyba('Neplatný typ.');
-    const data = typ === 'seznam' ? seznam(telo.data, ted()) : upozorneni(telo.data, ted());
+    const data = over(typ, telo.data);
     for (;;) {
       const kod = novyKod(randomBytes(12));
       if (typ === 'upozorneni' && ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
@@ -155,18 +285,33 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     }
   }
 
+  // Skupina se vrací i s celým obsahem, aby ji telefon obnovil jedním požadavkem.
   async function cti(kod) {
-    const [{ typ, data }, tel] = await Promise.all([nacti(kod), telefony(kod)]);
-    return { typ, data, telefony: tel.map(({ id, jmeno }) => ({ id, jmeno })) };
+    const z = await nacti(kod);
+    const { typ, data } = z;
+    const [tel, obsah] = await Promise.all([
+      telefony(klicTelefonu(kod, z)),
+      typ === 'skupina' && Promise.all(data.cleni.map(async (c) => ({ kod: c.kod, z: await sdilene.get(c.kod, { type: 'json' }) }))),
+    ]);
+    return {
+      typ, data, skupina: z.skupina, telefony: tel.map(({ id, jmeno }) => ({ id, jmeno })),
+      ...(obsah && { obsah: obsah.filter((c) => c.z?.skupina === kod).map((c) => ({ kod: c.kod, typ: c.z.typ, data: c.z.data })) }),
+    };
   }
 
   async function smaz(kod) {
     const z = await sdilene.get(kod, { type: 'json' });
+    if (z?.typ === 'skupina') throw new Chyba('Skupinu lze jen opustit.');
+    if (z?.skupina) {
+      try {
+        await zmenCleny(z.skupina, (cleni) => (cleni.some((c) => c.kod === kod) ? cleni.filter((c) => c.kod !== kod) : undefined));
+      } catch (e) { if (e.status !== 404) throw e; }
+    }
     await Promise.all([
       sdilene.delete(kod), push.delete(kod),
       z?.typ === 'upozorneni' && terminy.delete(klicTerminu(z.data.kdy, kod)),
     ]);
-    return { ok: true };
+    return { ok: true, data: z?.data };
   }
 
   function kody(v) {
@@ -177,8 +322,9 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   async function prihlas(telo) {
     const zaznam = telefon(telo);
     const vysledky = await Promise.all(kody(telo.kody).map(async (kod) => {
-      if (!(await sdilene.get(kod, { type: 'json' }))) return false;
-      await pridejTelefon(kod, zaznam);
+      const z = await sdilene.get(kod, { type: 'json' });
+      if (!z) return false;
+      await pridejTelefon(klicTelefonu(kod, z), zaznam);
       return true;
     }));
     return { prihlaseno: vysledky.filter(Boolean).length };
@@ -186,7 +332,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
 
   async function odhlas(telo) {
     const id = klic(telo.zarizeni);
-    await Promise.all(kody(telo.kody).map((kod) => zmen(push, kod, (tel) => (
+    await Promise.all(kody(telo.kody).map(async (kod) => zmen(push, klicTelefonu(kod, await sdilene.get(kod, { type: 'json' })), (tel) => (
       tel?.some((t) => t.id === id) ? tel.filter((t) => t.id !== id) : undefined
     ))));
     return { ok: true };
@@ -197,11 +343,12 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const kod = platnyKod(telo.kod);
     const pres = platnyKod(telo.pres);
     const od = text(telo.od, 40, 'Název telefonu');
-    const [z, tel] = await Promise.all([nacti(kod), telefony(pres)]);
+    const klicPres = klicTelefonu(pres, await sdilene.get(pres, { type: 'json' }));
+    const [z, tel] = await Promise.all([nacti(kod), telefony(klicPres)]);
     const cil = tel.find((t) => t.id === telo.komu);
     if (!cil) throw new Chyba('Telefon nemá zapnuté notifikace.', 404);
-    const { doruceno } = await posliNa(pres, [cil], {
-      titul: z.typ === 'seznam' ? 'Sdílený seznam' : 'Sdílená událost',
+    const { doruceno } = await posliNa(klicPres, [cil], {
+      titul: { seznam: 'Sdílený seznam', upozorneni: 'Sdílená událost', skupina: 'Sdílená skupina' }[z.typ],
       text: `${z.data.nazev} (od: ${od})`, url: `/#kod=${kod}`, tag: kod,
     });
     if (!doruceno) throw new Chyba('Notifikaci se nepodařilo doručit.', 502);
@@ -222,7 +369,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   // nová nahradí předchozí a zvuk má jen první z nich.
   async function zmenSdilene(kod, op) {
     let davka = null;
-    const { typ, data } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()), (z, nova) => {
+    const { typ, data, skupina: kodSkupiny } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()), (z, nova) => {
       davka = null; // funkce může při souběhu proběhnout víckrát
       const od = op.od?.id;
       if (op.op !== 'pridat' || op.tise || typeof od !== 'string' || !/^[a-z0-9]{8,40}$/.test(od)) return undefined;
@@ -237,10 +384,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (davka) {
       // Změna už je uložená, takže neúspěšná notifikace nesmí vrátit chybu.
       try {
-        const cile = (await telefony(kod)).filter((t) => t.id !== op.od.id);
+        const komu = kodSkupiny ?? kod;
+        const cile = (await telefony(komu)).filter((t) => t.id !== op.od.id);
         const klice = new Set(davka.map(([k]) => k));
         const pridane = data.polozky.filter((p) => klice.has(p.key) && !p.splneno);
-        await posliNa(kod, cile, {
+        await posliNa(komu, cile, {
           titul: data.nazev, text: `Přibylo: ${vyjmenuj(pridane)} (${text(op.od.jmeno, 40, 'Název telefonu')})`,
           url: `/#kod=${kod}`, tag: kod, tise: davka.length > 1,
         }, 1);
@@ -249,8 +397,9 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return { typ, data };
   }
 
-  async function posliTermin(kod, cile, nazev, kdy, pokus) {
-    const { doruceno, docasne } = await posliNa(kod, cile, {
+  async function posliTermin(kod, z, vyber, nazev, kdy, pokus) {
+    const komu = klicTelefonu(kod, z);
+    const { doruceno, docasne } = await posliNa(komu, (await telefony(komu)).filter(vyber), {
       titul: nazev, text: 'Nastal čas události.', url: '/#upozorneni', tag: kod,
     });
     const priste = ted() + odstup(pokus);
@@ -271,7 +420,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const { cile, nazev, kdy, pokus } = z.data;
     let doruceno = 0;
     if (u && !u.data.splneno) {
-      doruceno = await posliTermin(kod, (await telefony(kod)).filter((t) => cile.includes(t.id)), nazev, kdy, pokus);
+      doruceno = await posliTermin(kod, u, (t) => cile.includes(t.id), nazev, kdy, pokus);
     }
     await terminy.delete(klicT);
     return doruceno;
@@ -282,10 +431,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (opakovane) return dorucZnovu(klicT);
     const kdy = Number(cislo);
     let odeslat = null;
+    let zaznam = null;
     try {
       // Nejdřív se termín označí za odeslaný, teprve potom se posílá. Když běží dva
       // tiky zároveň, zápis projde jen jednomu a notifikace nepřijde dvakrát.
-      await zmenZaznam(kod, (z) => {
+      zaznam = await zmenZaznam(kod, (z) => {
         odeslat = null;
         if (z.typ !== 'upozorneni' || z.data.kdy !== kdy || !ceka(z.data)) return undefined;
         const u = { ...z.data, odeslano: kdy };
@@ -302,7 +452,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
       if (kdy <= ted() - 10 * MINUTA) await terminy.delete(klicT);
       return 0;
     }
-    return posliTermin(kod, await telefony(kod), odeslat.nazev, kdy, 0);
+    return posliTermin(kod, zaznam, () => true, odeslat.nazev, kdy, 0);
   }
 
   async function tik() {
@@ -337,6 +487,8 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         case 'POST sdilene': return vytvor(await telo(req));
         case 'POST push': return prihlas(await telo(req));
         case 'POST odhlasit': return odhlas(await telo(req));
+        case 'POST presun': return presun(await telo(req));
+        case 'POST prevest': return prevest(await telo(req));
         case 'POST poslat': return posliTelefonu(await telo(req));
       }
     }

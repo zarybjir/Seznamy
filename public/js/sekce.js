@@ -1,11 +1,10 @@
 // Regály a jejich pořadí jsou z Kuchapky, aby obě aplikace řadily stejně.
 // Navíc je tu Drogerie, další tvary slov a porovnání bez háčků a čárek.
 export const OSTATNI = 'Ostatní';
-export const KOUPENO = 'Splněné';
 
 export const PORADI = [
   'Koření a dochucovadla', 'Trvanlivé a suché', 'Maso a uzeniny', 'Mléčné a chlazené',
-  'Pečivo', 'Mražené', 'Nápoje', 'Ovoce a zelenina', 'Drogerie a domácnost', OSTATNI, KOUPENO,
+  'Pečivo', 'Mražené', 'Nápoje', 'Ovoce a zelenina', 'Drogerie a domácnost', OSTATNI,
 ];
 
 // Klíč musí ležet na začátku slova („kure“ tak nechytí „okurek“); mezera na konci
@@ -32,9 +31,9 @@ export function sekceProPolozku(nazev) {
   return pravidla.find(([, klice]) => klice.some((k) => n.includes(k)))?.[0] ?? OSTATNI;
 }
 
-// [{ sekce, polozky }] v pořadí trasy obchodem, splněné zvlášť na konci.
+// [{ sekce, polozky }] v pořadí trasy obchodem. Škrtnuté zůstávají na svém místě.
 export function doSkupin(polozky) {
   const mapa = new Map(PORADI.map((s) => [s, []]));
-  for (const p of polozky) mapa.get(p.splneno ? KOUPENO : sekceProPolozku(p.nazev)).push(p);
+  for (const p of polozky) mapa.get(sekceProPolozku(p.nazev)).push(p);
   return [...mapa].filter(([, p]) => p.length).map(([sekce, p]) => ({ sekce, polozky: p }));
 }

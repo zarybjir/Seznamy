@@ -11,6 +11,7 @@
 
 # Na co pozor
 - `public/js/cas.js` a `model.js` používá telefon i server. Nesmí sahat na DOM ani na Node.
+- Sdílí se jen skupina: registrace telefonů jsou pod jejím kódem, seznamy a události na ni odkazují polem `skupina`.
 - `npm run build` nahradí verzi v `public/sw.js`. Spouští ho Netlify, místně ho nespouštěj.
 - Nový soubor v `public/`, který má fungovat offline, patří do `SOUBORY` v `sw.js`.
 - CSP zakazuje inline skripty, inline styly a cizí domény.

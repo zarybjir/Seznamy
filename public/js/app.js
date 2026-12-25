@@ -1,6 +1,6 @@
 import * as D from './data.js';
 import { dialog, h, hlaska, ikona } from './dom.js';
-import { doSkupin, KOUPENO, PORADI } from './sekce.js';
+import { doSkupin, PORADI } from './sekce.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
 import { Chyba, DNY, JEDNOTKY, LIMITY, OPAKOVANI, popisOpakovani, prectiKod, zobrazKod } from './model.js';
@@ -45,61 +45,99 @@ function vymen(el, podklad, vytvor) {
   if (otisky.get(el) === otisk) return;
   otisky.set(el, otisk);
   const zamereny = el.contains(document.activeElement) ? document.activeElement.dataset.f : null;
+  const posun = el.scrollLeft;
   el.replaceChildren(...vytvor());
+  // Vybraná záložka má být ve vodorovném výřezu celá.
+  el.scrollLeft = posun;
+  const vybrana = el.querySelector('[aria-current]')?.getBoundingClientRect();
+  if (vybrana) {
+    const { left, right } = el.getBoundingClientRect();
+    if (vybrana.right > right) el.scrollLeft += vybrana.right - right + 16;
+    if (vybrana.left < left) el.scrollLeft += vybrana.left - left - 16;
+  }
   if (zamereny) el.querySelector(`[data-f="${zamereny}"]`)?.focus();
 }
 
 const mnozstviText = (p) => [p.mnozstvi === null ? '' : cislo.format(p.mnozstvi), p.jednotka].filter(Boolean).join(' ');
-const aktivni = () => stav.seznamy.find((s) => s.id === stav.nastaveni.aktivni) ?? stav.seznamy[0];
+const aktivniSkupina = () => stav.skupiny.find((g) => g.id === stav.nastaveni.skupina) ?? stav.skupiny[0];
+const seznamySkupiny = (g) => stav.seznamy.filter((s) => s.skupina === g?.id);
+function aktivni() {
+  const g = aktivniSkupina();
+  const seznamy = seznamySkupiny(g);
+  return seznamy.find((s) => s.id === g.aktivni) ?? seznamy[0];
+}
+// Na Událostech jde vybrat jednu skupinu; null znamená všechny.
+const vybranaUdalosti = () => stav.skupiny.find((g) => g.id === stav.nastaveni.skupinaU) ?? null;
+const vybranaSkupina = () => (stav.nastaveni.zalozka === 'seznamy' ? aktivniSkupina() : vybranaUdalosti());
+const nazevSkupiny = (g) => D.zobrazeny('skupina', g).nazev;
 
-function potizText(z) {
-  if (z.potiz === 'pryc') return 'Sdílený seznam už na serveru není. Zobrazen je poslední známý stav.';
-  if (z.potiz === 'sit') return `Bez připojení. Poslední načtení: ${kdyText(z.nacteno)}.`;
+function potizText(g) {
+  if (g.potiz === 'pryc') return 'Sdílená skupina už na serveru není. Zobrazen je poslední známý stav.';
+  if (g.potiz === 'sit') return `Bez připojení.${g.nacteno ? ` Poslední načtení: ${kdyText(g.nacteno)}.` : ''}`;
   return '';
 }
 
-const skupina = (nazev, barva, radky) => h('section', { class: 'skupina', 'data-barva': barva },
+const karta = (nazev, barva, radky) => h('section', { class: 'skupina', 'data-barva': barva },
   h('h3', {}, nazev), h('ul', { class: 'radky' }, radky));
 
-function kresliSeznamy() {
-  const s = aktivni();
-  for (const id of ['seznam-list', 'l-splnene-s', 'ouska']) $(id).hidden = !s;
-  $('seznam-uvod').hidden = Boolean(s);
-  if (!s) return;
+function kresliSkupiny() {
+  const naUdalostech = stav.nastaveni.zalozka === 'upozorneni';
+  const vybrana = vybranaSkupina();
+  $('r-skupiny').hidden = !stav.skupiny.length;
+  $('b-skupina').hidden = !vybrana;
+  const zalozky = [
+    ...(naUdalostech ? [{ id: null, nazev: 'Vše', akt: !vybrana }] : []),
+    ...stav.skupiny.map((g) => ({ id: g.id, nazev: nazevSkupiny(g), sdilena: D.jeSdilena(g), akt: g === vybrana })),
+  ];
+  vymen($('skupiny'), [naUdalostech, zalozky], () => [
+    ...zalozky.map((z) => h('button', { type: 'button', 'data-f': `g${z.id}`, 'aria-current': z.akt && 'true', onclick: () => {
+      nastav(naUdalostech ? { skupinaU: z.id } : { skupina: z.id });
+      if (z.id) D.obnov(z.id);
+    } }, z.sdilena && ikona('lide'), h('span', {}, z.nazev))),
+    h('button', { type: 'button', 'data-f': 'nova-skupina', 'aria-label': 'Nová skupina', onclick: dialogNovaSkupina }, ikona('plus')),
+  ]);
+}
 
-  const ouska = stav.seznamy.map((x) => {
+function kresliSeznamy() {
+  const g = aktivniSkupina();
+  const s = aktivni();
+  for (const id of ['seznam-list', 'ouska']) $(id).hidden = !s;
+  $('seznam-uvod').hidden = Boolean(s);
+  if (!s) {
+    $('seznam-uvod').firstElementChild.textContent = g ? 'Ve skupině zatím není žádný seznam.'
+      : 'Seznamy a události jsou ve skupinách. Skupina se sdílí jako celek.';
+    $('b-prvni').textContent = g ? 'Nový seznam' : 'Nová skupina';
+    $('b-prvni-kod').hidden = Boolean(g);
+    return;
+  }
+
+  const ouska = seznamySkupiny(g).map((x) => {
     const v = D.zobrazeny('seznam', x);
-    return { id: x.id, nazev: v.nazev, zbyva: v.polozky.filter((p) => !p.splneno).length, sdileny: Boolean(x.sdilenyKod), akt: x === s };
+    return { id: x.id, nazev: v.nazev, zbyva: v.polozky.filter((p) => !p.splneno).length, akt: x === s };
   });
   vymen($('ouska'), ouska, () => [
-    ...ouska.map((o) => h('button', { type: 'button', 'data-f': o.id, 'aria-current': o.akt && 'true', onclick: () => { nastav({ aktivni: o.id }); D.obnov('seznam', o.id); } },
-      o.sdileny && ikona('lide'), h('span', {}, o.nazev), h('span', { class: 'pocet', 'aria-label': `zbývá ${o.zbyva}` }, String(o.zbyva)))),
+    ...ouska.map((o) => h('button', { type: 'button', 'data-f': o.id, 'aria-current': o.akt && 'true', onclick: () => { D.vyberSeznam(o.id); D.obnov(g.id); } },
+      h('span', {}, o.nazev), h('span', { class: 'pocet', 'aria-label': `zbývá ${o.zbyva}` }, String(o.zbyva)))),
     h('button', { type: 'button', 'data-f': 'novy', 'aria-label': 'Nový seznam', onclick: dialogNovySeznam }, ikona('plus')),
   ]);
 
   const v = D.zobrazeny('seznam', s);
   $('seznam-nazev').textContent = v.nazev;
-  $('b-sdilet').lastElementChild.textContent = s.sdilenyKod ? 'Sdílený' : 'Sdílet';
-  $('seznam-potiz').textContent = potizText(s);
-  $('seznam-potiz').hidden = !s.potiz;
+  $('seznam-potiz').textContent = potizText(g) || (s.odmitnuto ? `Seznam se nepodařilo odeslat ostatním. ${s.odmitnuto}` : '');
+  $('seznam-potiz').hidden = !$('seznam-potiz').textContent;
 
-  const splnene = v.polozky.filter((p) => p.splneno);
-  const videt = [...v.polozky.filter((p) => !p.splneno), ...(stav.nastaveni.splneneS ? splnene : [])];
-  vymen($('polozky'), [s.id, videt], () => doSkupin(videt).map(({ sekce, polozky }) => skupina(sekce, PORADI.indexOf(sekce), polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
+  const splnenych = v.polozky.filter((p) => p.splneno).length;
+  vymen($('polozky'), [s.id, v.polozky], () => doSkupin(v.polozky).map(({ sekce, polozky }) => karta(sekce, PORADI.indexOf(sekce), polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
     h('button', { type: 'button', 'data-f': `b${p.key}`, onclick: () => dialogPolozka(s.id, p) },
       h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p))))))));
-  $('polozky-prazdno').textContent = videt.length ? '' : splnene.length ? 'Všechny položky jsou splněné.' : 'Seznam je prázdný.';
-  prepinac('s', stav.nastaveni.splneneS, splnene.length);
-}
-
-function prepinac(k, zapnuto, pocet) {
-  $(`splnene-${k}`).checked = zapnuto;
-  $(`l-splnene-${k}`).lastElementChild.textContent = `Zobrazit splněné (${pocet})`;
+  $('polozky-prazdno').textContent = v.polozky.length ? '' : 'Seznam je prázdný.';
+  $('b-vyprazdnit').textContent = `Vyprázdnit seznam (${splnenych})`;
+  $('b-vyprazdnit').hidden = !splnenych;
 }
 
 // Den, do kterého událost patří. V Dnes a Zítra stačí u řádku samotný čas.
-const OBDOBI = ['Čas nastal', 'Dnes', 'Zítra', 'Do týdne', 'Později', KOUPENO];
+const OBDOBI = ['Čas nastal', 'Dnes', 'Zítra', 'Do týdne', 'Později', 'Splněné'];
 function denUdalosti(u) {
   if (u.splneno) return 5;
   if (u.kdy <= Date.now()) return 0;
@@ -109,30 +147,35 @@ function denUdalosti(u) {
 }
 
 function kresliUpozorneni() {
-  const vse = stav.upozorneni.map((u) => ({ ...D.zobrazeny('upozorneni', u), id: u.id }));
+  const vybrana = vybranaUdalosti();
+  const vse = stav.upozorneni.filter((u) => !vybrana || u.skupina === vybrana.id).map((u) => ({ ...D.zobrazeny('upozorneni', u), id: u.id }));
   const razeni = (a, b) => a.kdy - b.kdy;
   const splnene = vse.filter((u) => u.splneno).sort(razeni);
   const videt = [...vse.filter((u) => !u.splneno).sort(razeni), ...(stav.nastaveni.splneneU ? splnene : [])];
   const podklad = videt.map((u) => {
     const den = denUdalosti(u);
+    const g = D.skupinaZaznamu(u);
+    const vSkupine = g && nazevSkupiny(g);
     return {
       u, den,
       popis: [
         den === 1 || den === 2 ? hodiny(new Date(u.kdy)) : kdyText(u.kdy),
-        u.opakovani !== 'none' && popisOpakovani(u.opakovani), u.sdilenyKod && 'sdílená',
-        u.potiz === 'sit' && 'bez připojení', u.potiz === 'pryc' && 'na serveru už není',
-        den && !u.splneno && !u.potiz && stavPushe() === 'zapnuto' && D.cekaNaServer(u) && 'čeká na odeslání na server',
+        u.opakovani !== 'none' && popisOpakovani(u.opakovani),
+        !vybrana && (vSkupine !== u.nazev ? vSkupine : D.jeSdilena(g) && 'sdílená'),
+        g?.potiz === 'sit' && 'bez připojení', g?.potiz === 'pryc' && 'na serveru už není',
+        (D.cekaNaOdeslani(u) || (den && !u.splneno && !g?.potiz && stavPushe() === 'zapnuto' && D.cekaNaServer(u))) && 'čeká na odeslání na server',
       ].filter(Boolean).join(' · '),
     };
   });
   vymen($('upozorneni'), podklad, () => OBDOBI.map((nazev, den) => [nazev, den, podklad.filter((x) => x.den === den)])
     .filter(([, , x]) => x.length)
-    .map(([nazev, den, x]) => skupina(nazev, `d${den}`, x.map(({ u, popis }) => h('li', { class: u.splneno && 'splneno' },
+    .map(([nazev, den, x]) => karta(nazev, `d${den}`, x.map(({ u, popis }) => h('li', { class: u.splneno && 'splneno' },
       h('label', {}, h('input', { type: 'checkbox', checked: u.splneno, 'data-f': `c${u.id}`, 'aria-label': `${u.nazev}: ${u.opakovani === 'none' ? 'splněno' : 'ukončit opakování'}`, onchange: () => prepniUpozorneni(u) })),
       h('button', { type: 'button', 'data-f': `b${u.id}`, onclick: () => dialogUpozorneni(u.id) },
         h('span', { class: 'nazev' }, u.nazev), h('small', {}, popis)))))));
   $('upozorneni-prazdno').textContent = videt.length ? '' : splnene.length ? 'Všechny události jsou splněné.' : 'Zatím žádná událost. Přidá se tlačítkem nahoře a v zadaný čas přijde notifikace.';
-  prepinac('u', stav.nastaveni.splneneU, splnene.length);
+  $('splnene-u').checked = stav.nastaveni.splneneU;
+  $('l-splnene-u').lastElementChild.textContent = `Zobrazit splněné (${splnene.length})`;
 }
 
 const PUSH_TEXT = {
@@ -154,7 +197,7 @@ const tlacitkoPush = (po) => h('button', { type: 'button', onclick: async (e) =>
 function kresliBanner() {
   const p = stavPushe();
   const naUpozornenich = stav.nastaveni.zalozka === 'upozorneni';
-  const sdili = stav.seznamy.some((s) => s.sdilenyKod);
+  const sdili = stav.skupiny.some(D.jeSdilena);
   const ukaz = p !== 'zapnuto' && (naUpozornenich || (sdili && !stav.nastaveni.skrytBanner));
   vymen($('banner'), [ukaz, p, naUpozornenich], () => (ukaz ? [h('div', { class: 'banner' }, h('p', {}, PUSH_TEXT[p]),
     (p === 'lze' || !naUpozornenich) && h('div', {}, p === 'lze' && tlacitkoPush(),
@@ -169,13 +212,18 @@ function kresli() {
     document.querySelector(`[data-zalozka=${z}]`).setAttribute('aria-current', z === zalozka ? 'page' : 'false');
   }
   kresliBanner();
+  kresliSkupiny();
   if (zalozka === 'seznamy') kresliSeznamy(); else kresliUpozorneni();
 }
 
 // --- akce ---
-function prepniPolozku(id, p) {
-  zmen('seznam', id, { op: 'splnit', key: p.key, splneno: !p.splneno });
-  if (!p.splneno) hlaska(`Splněno: ${p.nazev}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'splnit', key: p.key, splneno: false }) });
+const prepniPolozku = (id, p) => zmen('seznam', id, { op: 'splnit', key: p.key, splneno: !p.splneno });
+
+function vyprazdni() {
+  const { id } = aktivni();
+  const polozky = D.zobrazeny('seznam', aktivni()).polozky.filter((p) => p.splneno);
+  zmen('seznam', id, { op: 'vyprazdnit', klice: polozky.map((p) => p.key) });
+  hlaska(`Smazáno položek: ${polozky.length}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'vratit', polozky }) });
 }
 
 function prepniUpozorneni(u) {
@@ -219,8 +267,29 @@ const pole = (popis, prvek) => h('label', {}, popis, prvek);
 const ulozit = (text = 'Uložit') => h('button', { type: 'submit', class: 'hlavni' }, text);
 
 function dialogNovySeznam() {
-  dialog('Nový seznam', formular((d) => D.pridejSeznam(d.nazev),
+  dialog('Nový seznam', formular((d) => D.pridejSeznam(d.nazev, aktivniSkupina().id),
     pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })), h('div', { class: 'tlacitka' }, ulozit('Vytvořit'))));
+}
+
+function dialogNovaSkupina() {
+  dialog('Nová skupina', formular((d, tlacitko) => {
+    const id = D.pridejSkupinu(d.nazev);
+    nastav({ skupina: id, ...(stav.nastaveni.zalozka === 'upozorneni' && { skupinaU: id }) });
+    if (tlacitko?.value === 'sdilet') dialogSdileni(id, true);
+  }, pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })),
+  h('div', { class: 'tlacitka' }, ulozit('Vytvořit'), h('button', { type: 'submit', value: 'sdilet' }, 'Vytvořit a sdílet'))));
+}
+
+// Výběr skupiny. U přesunu ze sdílené skupiny upozorní, že záznam ostatním zmizí.
+function vyberSkupiny(vybrana, presun = false) {
+  const puvodni = stav.skupiny.find((g) => g.id === vybrana);
+  const pozor = h('p', { class: 'tlumene', role: 'status' });
+  return [
+    pole('Skupina', h('select', { name: 'skupina', onchange: (e) => {
+      pozor.textContent = presun && D.jeSdilena(puvodni) && e.target.value !== vybrana ? `Přesun platí pro všechny, kdo mají skupinu „${nazevSkupiny(puvodni)}“.` : '';
+    } }, stav.skupiny.map((g) => h('option', { value: g.id, selected: g.id === vybrana }, `${nazevSkupiny(g)}${D.jeSdilena(g) ? ' (sdílená)' : ''}`)))),
+    presun && pozor,
+  ];
 }
 
 function potvrd(titul, text, tlacitko, f) {
@@ -229,22 +298,43 @@ function potvrd(titul, text, tlacitko, f) {
     h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); f(); } }, tlacitko))));
 }
 
-function potvrdOdebrani(typ, z) {
-  const co = typ === 'seznam' ? 'seznam' : 'událost';
-  const sdileny = Boolean(z.sdilenyKod);
-  potvrd(`${sdileny ? 'Odebrat' : 'Smazat'} ${co}`,
-    sdileny ? `„${z.nazev}“ zmizí z tohoto telefonu. V ostatních telefonech zůstane.` : `„${z.nazev}“ nepůjde obnovit.`,
-    sdileny ? 'Odebrat' : 'Smazat', () => D.odeber(typ, z.id));
+function potvrdSmazani(typ, z) {
+  const g = D.skupinaZaznamu(z);
+  potvrd(typ === 'seznam' ? 'Smazat seznam' : 'Smazat událost',
+    D.jeSdilena(g) ? `„${z.nazev}“ zmizí všem, kdo mají skupinu „${nazevSkupiny(g)}“.` : `„${z.nazev}“ nepůjde obnovit.`,
+    'Smazat', () => { try { D.odeber(typ, z.id); } catch (e) { nahlas(e); } });
 }
 
 function dialogMoznosti() {
-  const s = aktivni();
+  const { id } = aktivni();
+  const s = D.zobrazeny('seznam', aktivni());
   const d = dialog('Možnosti seznamu',
-    formular((v) => D.zmen('seznam', s.id, { op: 'prejmenovat', nazev: v.nazev }),
-      pole('Název', h('input', { name: 'nazev', value: D.zobrazeny('seznam', s).nazev, maxlength: 100 })), h('div', { class: 'tlacitka' }, ulozit('Uložit název'))),
+    formular(async (v) => {
+      if (v.nazev !== s.nazev) await D.zmen('seznam', id, { op: 'prejmenovat', nazev: v.nazev });
+      if (v.skupina !== s.skupina) D.vyberSeznam(await D.presun('seznam', id, v.skupina));
+    },
+    pole('Název', h('input', { name: 'nazev', value: s.nazev, maxlength: 100 })), ...vyberSkupiny(s.skupina, true),
+    h('div', { class: 'tlacitka' }, ulozit())),
     h('div', { class: 'sloupec' },
-      h('button', { type: 'button', onclick: () => { d.close(); dialogSdileni('seznam', s.id); } }, s.sdilenyKod ? 'Kód a odkaz' : 'Sdílet seznam'),
-      h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdOdebrani('seznam', s); } }, s.sdilenyKod ? 'Odebrat z tohoto telefonu' : 'Smazat seznam')));
+      h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('seznam', s); } }, 'Smazat seznam')));
+}
+
+function dialogSkupina() {
+  const g = vybranaSkupina();
+  const { id } = g;
+  const nazev = nazevSkupiny(g);
+  const sdilena = D.jeSdilena(g);
+  const d = dialog('Možnosti skupiny',
+    formular((v) => D.zmen('skupina', id, { op: 'prejmenovat', nazev: v.nazev }),
+      pole('Název', h('input', { name: 'nazev', value: nazev, maxlength: 100 })), h('div', { class: 'tlacitka' }, ulozit('Uložit název'))),
+    h('div', { class: 'sloupec' },
+      h('button', { type: 'button', onclick: () => { d.close(); dialogSdileni(id); } }, sdilena ? 'Kód a odkaz' : 'Sdílet skupinu'),
+      h('button', { type: 'button', class: 'nebezpecne', onclick: () => {
+        d.close();
+        potvrd(sdilena ? 'Opustit skupinu' : 'Smazat skupinu',
+          sdilena ? `„${nazev}“ zmizí z tohoto telefonu i se seznamy a událostmi. Ostatním zůstane.` : `„${nazev}“ se smaže i se seznamy a událostmi. Nepůjde obnovit.`,
+          sdilena ? 'Opustit' : 'Smazat', () => D.odeberSkupinu(id));
+      } }, sdilena ? 'Opustit skupinu' : 'Smazat skupinu')));
 }
 
 function dialogPolozka(id, p) {
@@ -265,6 +355,8 @@ function dialogPolozka(id, p) {
 function dialogUpozorneni(id) {
   const puvodni = id && stav.upozorneni.find((x) => x.id === id);
   const u = puvodni && D.zobrazeny('upozorneni', puvodni);
+  // Nová událost bez vybrané skupiny patří raději do nesdílené.
+  const vychoziSkupina = u?.skupina ?? (vybranaUdalosti() ?? stav.skupiny.find((g) => !D.jeSdilena(g)) ?? stav.skupiny[0])?.id;
   const d0 = new Date(u ? u.kdy : Math.ceil((Date.now() + 60_000) / 3600_000) * 3600_000);
   const vychozi = { datum: datumPole(d0), cas: casPole(d0), opakovani: u?.opakovani ?? 'none' };
 
@@ -313,12 +405,12 @@ function dialogUpozorneni(id) {
   }
 
   const d = dialog(u ? 'Upravit událost' : 'Nová událost', formular(
-    async (_, tlacitko) => {
+    async () => {
       const v = hodnoty(f);
       const op = { op: 'upravit', nazev: v.nazev, ...termin(v) };
-      if (u) { await D.zmen('upozorneni', id, op); return; }
-      const nove = D.pridejUpozorneni({ ...op, splneno: false });
-      if (tlacitko?.value === 'sdilet') dialogSdileni('upozorneni', nove, true);
+      if (!u) { D.pridejUpozorneni({ ...op, splneno: false }, v.skupina); return; }
+      if (termin(v) || v.nazev !== u.nazev) await D.zmen('upozorneni', id, op);
+      await D.presun('upozorneni', id, v.skupina);
     },
     pole('Název', h('input', { name: 'nazev', value: u?.nazev ?? '', maxlength: 100, autofocus: !u })),
     h('div', { class: 'dvojice' },
@@ -335,12 +427,11 @@ function dialogUpozorneni(id) {
           .map(([k, t]) => h('option', { value: k, selected: k === vlastni.jednotka }, t))))),
       h('fieldset', { class: 'volby dny' }, h('legend', {}, 'Ve dnech'), DNY.map((t, i) => h('label', {},
         h('input', { type: 'checkbox', name: 'den', value: i + 1, checked: vlastni.dny?.includes(i + 1) }), h('span', {}, t))))),
+    ...(vychoziSkupina ? vyberSkupiny(vychoziSkupina, Boolean(u)) : []),
     shrnuti,
-    h('div', { class: 'tlacitka' }, ulozit(u ? 'Uložit' : 'Vytvořit'),
-      !u && h('button', { type: 'submit', value: 'sdilet' }, 'Vytvořit a sdílet'))),
+    h('div', { class: 'tlacitka' }, ulozit(u ? 'Uložit' : 'Vytvořit'))),
   u && h('div', { class: 'sloupec' },
-    (u.sdilenyKod || u.kdy > Date.now()) && h('button', { type: 'button', onclick: () => { d.close(); dialogSdileni('upozorneni', id); } }, u.sdilenyKod ? 'Kód a odkaz' : 'Sdílet událost'),
-    h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdOdebrani('upozorneni', u); } }, u.sdilenyKod ? 'Odebrat z tohoto telefonu' : 'Smazat událost')));
+    h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('upozorneni', u); } }, 'Smazat událost')));
 
   const f = d.querySelector('form');
   f.addEventListener('input', () => prekresliShrnuti(f));
@@ -351,19 +442,24 @@ async function kopiruj(text, co) {
   try { await navigator.clipboard.writeText(text); hlaska(`${co} je ve schránce.`); } catch { hlaska('Kopírování se nepodařilo. Kód lze označit a zkopírovat ručně.'); }
 }
 
-function dialogSdileni(typ, id, hned = false) {
-  const najdi = () => (typ === 'seznam' ? stav.seznamy : stav.upozorneni).find((x) => x.id === id);
+function dialogSdileni(id, hned = false) {
+  const najdi = () => stav.skupiny.find((x) => x.id === id);
   const obsah = h('div', { class: 'sloupec' });
-  dialog(typ === 'seznam' ? 'Sdílet seznam' : 'Sdílet událost', obsah);
+  dialog('Sdílet skupinu', obsah);
 
+  let ukazano = null;
   const ukazKod = () => {
     const z = najdi();
     if (!z?.sdilenyKod) return;
     const odkaz = `${location.origin}/#kod=${z.sdilenyKod}`;
     const telefony = D.znameTelefony(z);
+    // Znovu se kreslí, jen když přibyl telefon; jinak by zmizelo „Odesláno“.
+    if (ukazano !== null && telefony.length <= ukazano) return;
+    if (ukazano === null) D.obnovVse().then(() => obsah.isConnected && ukazKod());
+    ukazano = telefony.length;
     obsah.replaceChildren(
       h('p', { class: 'kod' }, zobrazKod(z.sdilenyKod)),
-      h('p', { class: 'tlumene' }, `Kdo má kód, může ${typ === 'seznam' ? 'seznam' : 'událost'} číst i měnit.`),
+      h('p', { class: 'tlumene' }, 'Kdo má kód, může číst i měnit všechny seznamy a události ve skupině.'),
       ...telefony.map((t) => h('button', { type: 'button', class: 'hlavni', onclick: async (e) => {
         const b = e.currentTarget;
         b.disabled = true;
@@ -380,18 +476,23 @@ function dialogSdileni(typ, id, hned = false) {
 
   const vytvor = async (b) => {
     b.disabled = true;
-    try { await D.sdilej(typ, id); ukazKod(); } catch (x) { b.disabled = false; nahlas(x); }
+    try { await D.sdilejSkupinu(id); ukazKod(); } catch (x) { b.disabled = false; nahlas(x); }
   };
   const tlacitko = h('button', { type: 'button', class: 'hlavni', onclick: () => vytvor(tlacitko) }, 'Vytvořit kód');
   obsah.append(
-    h('p', {}, 'Vznikne kód a odkaz. Kdo ho dostane, může obsah číst i měnit.'),
+    h('p', {}, 'Vznikne kód a odkaz. Kdo ho dostane, může číst i měnit všechny seznamy a události ve skupině.'),
     tlacitko);
   if (hned) vytvor(tlacitko);
 }
 
 async function pripoj(kod) {
   const { typ, z, nove } = await D.pripoj(kod);
-  nastav(typ === 'seznam' ? { zalozka: 'seznamy', aktivni: z.id } : { zalozka: 'upozorneni' });
+  const g = typ === 'skupina' ? z : D.skupinaZaznamu(z);
+  if (typ === 'seznam') D.vyberSeznam(z.id);
+  // Skupina, ve které jsou zatím jen události, se otevře rovnou na nich.
+  const jenUdalosti = !seznamySkupiny(g).length && stav.upozorneni.some((u) => u.skupina === g.id);
+  if (typ === 'upozorneni' || (typ === 'skupina' && jenUdalosti)) nastav({ zalozka: 'upozorneni', skupinaU: typ === 'skupina' ? g.id : null });
+  else nastav({ zalozka: 'seznamy', skupina: g.id });
   if (iosVProhlizeci()) {
     // Aplikace na ploše iPhonu má vlastní úložiště a odkazy se otevírají v Safari.
     dialog('Připojeno v prohlížeči', h('div', { class: 'sloupec' },
@@ -399,7 +500,7 @@ async function pripoj(kod) {
       h('p', { class: 'kod' }, zobrazKod(kod)),
       h('button', { type: 'button', class: 'hlavni', onclick: () => kopiruj(zobrazKod(kod), 'Kód') }, 'Kopírovat kód')));
   } else if (nove) {
-    hlaska(`Připojeno: ${z.nazev}`);
+    hlaska(`Připojena skupina: ${g.nazev}`);
   }
 }
 
@@ -443,14 +544,14 @@ $('f-pridat').addEventListener('submit', (e) => {
   pole.value = '';
   pole.focus();
 });
-$('b-sdilet').onclick = () => dialogSdileni('seznam', aktivni().id);
+$('b-skupina').onclick = dialogSkupina;
+$('b-vyprazdnit').onclick = vyprazdni;
 $('b-pripojit').onclick = dialogPripojit;
 $('b-prvni-kod').onclick = dialogPripojit;
-$('b-prvni').onclick = dialogNovySeznam;
+$('b-prvni').onclick = () => (aktivniSkupina() ? dialogNovySeznam() : dialogNovaSkupina());
 $('b-nastaveni').onclick = dialogNastaveni;
 $('b-moznosti').onclick = dialogMoznosti;
 $('b-nove-upozorneni').onclick = () => dialogUpozorneni();
-$('splnene-s').onchange = (e) => nastav({ splneneS: e.target.checked });
 $('splnene-u').onchange = (e) => nastav({ splneneU: e.target.checked });
 for (const b of document.querySelectorAll('[data-zalozka]')) {
   b.onclick = () => { nastav({ zalozka: b.dataset.zalozka }); scrollTo(0, 0); obnovVidene(); };
@@ -459,19 +560,20 @@ for (const b of document.querySelectorAll('[data-zalozka]')) {
 // Sdílená data se obnovují jen u toho, co je právě na obrazovce.
 function obnovVidene() {
   if (document.hidden) return;
-  if (stav.nastaveni.zalozka === 'seznamy') { if (aktivni()) D.obnov('seznam', aktivni().id); }
-  else for (const u of stav.upozorneni) D.obnov('upozorneni', u.id);
+  const g = vybranaSkupina();
+  if (g) D.obnov(g.id); else D.obnovVse();
 }
 
 function otevriAdresu(hash) {
   const kod = /[#&]kod=/.test(hash) && prectiKod(hash);
   if (kod) pripoj(kod).catch(nahlas);
   else if (/[#&]kod=/.test(hash)) hlaska('Odkaz obsahuje neplatný kód.');
-  else if (hash.includes('upozorneni')) nastav({ zalozka: 'upozorneni' });
+  else if (hash.includes('upozorneni')) nastav({ zalozka: 'upozorneni', skupinaU: null });
   if (location.hash) history.replaceState(null, '', '/');
 }
 
 D.priZmene(kresli);
+D.priChybe(nahlas);
 D.posunProsla();
 kresli();
 D.dokonciZmeny().catch(nahlas);

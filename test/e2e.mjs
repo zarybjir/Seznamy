@@ -1,6 +1,7 @@
 // Průchod aplikací ve dvou „telefonech“ (dva oddělené profily prohlížeče).
 // Potřebuje Playwright s Chromiem. Push služba je podstrčená: registrace telefonu
 // i odeslání jsou napodobené, zobrazení notifikace ověřuje skutečný service worker.
+// Části na sobě nezávisí, každá má vlastní server a běží zároveň s ostatními.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -19,14 +20,19 @@ const koren = await mkdtemp(join(tmpdir(), 'seznamy-web-'));
 await cp(fileURLToPath(new URL('../public', import.meta.url)), koren, { recursive: true });
 execFileSync('node', [fileURLToPath(new URL('../scripts/verze.mjs', import.meta.url)), koren]);
 
-const zpravy = [];
-let posunHodin = 0;
-const web = await spust({ koren, ted: () => Date.now() + posunHodin, posli: async (r, z) => { zpravy.push({ kam: r.endpoint.split('/').pop(), ...z }); return 201; } });
 // Zjednodušený bezhlavý režim má notifikace vždy zakázané, proto plné Chromium.
 const prohlizec = await chromium.launch({ channel: 'chromium' });
 const chyby = [];
 
-async function telefon(jmeno, dalsi = {}) {
+async function prostredi() {
+  const zpravy = [];
+  const p = { zpravy, posunHodin: 0 };
+  const web = await spust({ koren, ted: () => Date.now() + p.posunHodin, posli: async (r, z) => { zpravy.push({ kam: r.endpoint.split('/').pop(), ...z }); return 201; } });
+  const naServeru = (typ) => [...web.uloziste.sdilene.data.values()].map((z) => JSON.parse(z.text)).filter((z) => z.typ === typ).map((z) => z.data);
+  return Object.assign(p, { web, naServeru, telefon: (jmeno, dalsi) => telefon(web, jmeno, dalsi) });
+}
+
+async function telefon(web, jmeno, dalsi = {}) {
   const ctx = await prohlizec.newContext({
     viewport: { width: 390, height: 844 }, locale: 'cs-CZ', timezoneId: 'Europe/Prague',
     permissions: ['notifications', 'clipboard-read', 'clipboard-write'], deviceScaleFactor: SNIMKY ? 2 : 1, ...dalsi,
@@ -42,38 +48,85 @@ async function telefon(jmeno, dalsi = {}) {
     delete Navigator.prototype.share;
   }, jmeno);
   const p = await ctx.newPage();
-  p.setDefaultTimeout(5000);
+  p.setDefaultTimeout(8000);
   p.on('pageerror', (e) => chyby.push(`${jmeno}: ${e.message}`));
   p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) chyby.push(`${jmeno}: ${m.text()}`); });
   await p.goto(web.adresa);
   return { ctx, p };
 }
 const snimek = (p, n) => SNIMKY && p.screenshot({ path: join(SNIMKY, `${n}.png`) });
-const nazvy = (p) => p.locator('#polozky .nazev').allTextContents();
 const cekejNa = async (f, ocekavano, co) => {
   let v;
-  for (let i = 0; i < 60; i++) { v = await f(); if (JSON.stringify(v) === JSON.stringify(ocekavano)) return; await new Promise((r) => setTimeout(r, 100)); }
+  for (let i = 0; i < 80; i++) { v = await f(); if (JSON.stringify(v) === JSON.stringify(ocekavano)) return; await new Promise((r) => setTimeout(r, 100)); }
   assert.deepEqual(v, ocekavano, co);
 };
-const krok = async (nazev, f) => { await f(); console.log('ok  ', nazev); };
+const krok = async (nazev, f) => {
+  try { await f(); } catch (e) { e.message = `${nazev}: ${e.message}`; throw e; }
+  console.log('ok  ', nazev);
+};
+const zitra = new Date(Date.now() + 86400e3).toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
+
+// --- co se na obrazovce dělá a čte ---
+const nazvy = (p) => p.locator('#polozky .nazev').allTextContents();
+const skrtnute = (p) => p.locator('#polozky .splneno .nazev').allTextContents();
+const regaly = (p) => p.locator('#polozky h3').allTextContents();
+const skupiny = (p) => p.locator('#skupiny span').allTextContents();
+const ouska = (p) => p.locator('#ouska button span:first-of-type').allTextContents();
+const udalosti = (p) => p.locator('#upozorneni .nazev').allTextContents();
+const radek = (p, nazev) => p.locator('#polozky li').filter({ hasText: nazev });
+const skupina = (p, nazev) => p.locator('#skupiny button').filter({ hasText: nazev });
+const probud = (p) => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+const zavri = (p) => p.click('dialog header button');
+const tlacitko = (p, name) => p.locator('dialog').getByRole('button', { name, exact: true });
+const klepniNaNotifikaci = (p, url) => p.evaluate((u) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { url: u } })), url);
 async function pridej(p, nazev, mnozstvi = '', jednotka = '') {
   await p.fill('#f-pridat [name=nazev]', [mnozstvi, jednotka, nazev].filter(Boolean).join(' '));
   await p.click('#f-pridat [type=submit]');
 }
-const radek = (p, nazev) => p.locator('#polozky li').filter({ hasText: nazev });
-const regaly = (p) => p.locator('#polozky h3').allTextContents();
-const probud = (p) => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+async function novaSkupina(p, nazev, tl = 'Vytvořit') {
+  await (await p.isVisible('#skupiny') ? p.click('[data-f=nova-skupina]') : p.click('#b-prvni'));
+  await p.fill('dialog [name=nazev]', nazev);
+  await tlacitko(p, tl).click();
+}
+async function novySeznam(p, nazev) {
+  await (await p.isVisible('#ouska') ? p.click('[data-f=novy]') : p.click('#b-prvni'));
+  await p.fill('dialog [name=nazev]', nazev);
+  await p.click('dialog [type=submit]');
+  await cekejNa(() => p.textContent('#seznam-nazev'), nazev);
+}
+async function sdilejSkupinu(p) {
+  await p.click('#b-skupina');
+  await tlacitko(p, 'Sdílet skupinu').click();
+  await tlacitko(p, 'Vytvořit kód').click();
+  return (await p.textContent('.kod')).replace(/-/g, '');
+}
+async function zapniNotifikace(p) {
+  await p.getByRole('button', { name: 'Zapnout notifikace' }).click();
+  await cekejNa(() => p.locator('#banner .banner').count(), 0);
+}
+async function novaUdalost(p, nazev, datum, cas, opakovani, vSkupine) {
+  await p.click('#b-nove-upozorneni');
+  await p.fill('dialog [name=nazev]', nazev);
+  await p.fill('dialog [name=datum]', datum); await p.fill('dialog [name=cas]', cas);
+  await p.check(`dialog [name=opakovani][value="${opakovani}"]`);
+  if (vSkupine) await p.selectOption('dialog [name=skupina]', { label: vSkupine });
+  await p.click('dialog [type=submit]');
+}
+const zpomal = (ctx, ms) => ctx.route('**/api/**', async (r) => { await new Promise((k) => setTimeout(k, ms)); await r.continue().catch(() => {}); });
 
-try {
-  const a = await telefon('A');
-  const b = await telefon('B');
+// --- části ---
+async function skupinyASdileni() {
+  const o = await prostredi();
+  const { web, zpravy } = o;
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
   let kod;
 
-  await krok('nový seznam a položky s množstvím', async () => {
+  await krok('nová skupina, seznam a položky s množstvím', async () => {
     await snimek(a.p, '01-prazdno');
-    await a.p.click('#b-prvni');
-    await a.p.fill('dialog [name=nazev]', 'Nákup');
-    await a.p.click('dialog [type=submit]');
+    await novaSkupina(a.p, 'Domácnost');
+    await cekejNa(() => skupiny(a.p), ['Domácnost']);
+    await snimek(a.p, '02-prazdna-skupina');
+    await novySeznam(a.p, 'Nákup');
     await pridej(a.p, 'Mléko', '1,5', 'l');
     await pridej(a.p, 'Žitný chléb');
     await pridej(a.p, 'Brambory', '2', 'kg');
@@ -83,224 +136,200 @@ try {
     assert.equal(await a.p.locator('#polozky .mnozstvi').first().textContent(), '1,5 l');
   });
 
-  await krok('splněná zmizí, přepínač ji ukáže, smazání a vrácení', async () => {
+  await krok('odškrtnutá zůstane škrtnutá na místě, Vyprázdnit seznam ji smaže a jde vrátit', async () => {
+    assert.equal(await a.p.isVisible('#b-vyprazdnit'), false);
     await radek(a.p, 'Žitný chléb').locator('label').click();
-    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', '<img src=x onerror=alert(1)>']);
-    await a.p.click('#l-splnene-s');
-    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', '<img src=x onerror=alert(1)>', 'Žitný chléb']);
-    assert.equal((await regaly(a.p)).at(-1), 'Splněné');
-    await radek(a.p, '<img').locator('button').click();
-    await a.p.click('dialog .nebezpecne');
-    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', 'Žitný chléb']);
-    await a.p.click('#hlaska button');
-    await cekejNa(async () => (await nazvy(a.p)).length, 4);
-    await radek(a.p, '<img').locator('button').click();
-    await a.p.click('dialog .nebezpecne');
+    await cekejNa(() => skrtnute(a.p), ['Žitný chléb']);
+    assert.deepEqual(await nazvy(a.p), ['Mléko', 'Žitný chléb', 'Brambory', '<img src=x onerror=alert(1)>']);
+    assert.match(await radek(a.p, 'Žitný chléb').locator('.nazev').evaluate((e) => getComputedStyle(e).textDecorationLine), /line-through/);
     await a.p.reload();
-    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', 'Žitný chléb'], 'po načtení znovu');
+    await cekejNa(() => skrtnute(a.p), ['Žitný chléb'], 'po načtení znovu');
+    await snimek(a.p, '03-skrtnuta');
+    assert.equal(await a.p.textContent('#b-vyprazdnit'), 'Vyprázdnit seznam (1)');
+    await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory', '<img src=x onerror=alert(1)>']);
+    await a.p.click('#hlaska button');
+    await cekejNa(() => skrtnute(a.p), ['Žitný chléb']);
+    await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => a.p.isVisible('#b-vyprazdnit'), false);
+    await radek(a.p, '<img').locator('button').click();
+    await a.p.click('dialog .nebezpecne');
+    await cekejNa(() => nazvy(a.p), ['Mléko', 'Brambory']);
+    await a.p.click('#hlaska button');
+    await cekejNa(async () => (await nazvy(a.p)).length, 3);
+    await radek(a.p, '<img').locator('button').click();
+    await a.p.click('dialog .nebezpecne');
   });
 
-  await krok('sdílení odkazem, změna se projeví na obou stranách', async () => {
-    await a.p.click('#b-moznosti');
-    await a.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
-    await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
-    kod = (await a.p.textContent('.kod')).replace(/-/g, '');
+  await krok('sdílení skupiny odkazem, změna se projeví na obou stranách', async () => {
+    kod = await sdilejSkupinu(a.p);
     assert.equal(kod.length, 12);
-    await a.p.getByRole('button', { name: 'Kopírovat odkaz' }).click();
+    await tlacitko(a.p, 'Kopírovat odkaz').click();
     await cekejNa(() => a.p.evaluate(() => navigator.clipboard.readText()), `${web.adresa}/#kod=${kod}`);
-    await snimek(a.p, '02-sdileni');
-    await a.p.click('dialog header button');
+    await snimek(a.p, '04-sdileni');
+    await zavri(a.p);
     await b.p.goto(`${web.adresa}/#kod=${kod}`);
     await cekejNa(() => nazvy(b.p), ['Mléko', 'Brambory']);
+    assert.deepEqual(await skupiny(b.p), ['Domácnost']);
     await pridej(b.p, 'Káva', '1', 'bal.');
     await radek(b.p, 'Mléko').locator('label').click();
-    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
-    await b.p.waitForTimeout(300);
-    await probud(a.p);
-    await cekejNa(() => nazvy(a.p), ['Káva', 'Brambory', 'Mléko', 'Žitný chléb']);
+    await cekejNa(() => skrtnute(b.p), ['Mléko']);
+    await cekejNa(async () => { await probud(a.p); return nazvy(a.p); }, ['Káva', 'Mléko', 'Brambory']);
+    await cekejNa(() => skrtnute(a.p), ['Mléko']);
+    await b.p.goto(`${web.adresa}/#kod=${kod}`);
     await b.p.reload();
-    assert.equal(await b.p.locator('#ouska button').count(), 2, 'druhé otevření nepřidá kopii');
+    assert.deepEqual([await skupiny(b.p), await ouska(b.p)], [['Domácnost'], ['Nákup']], 'druhé otevření nepřidá kopii');
   });
 
-  await krok('nově sdílený seznam se pošle do známého telefonu', async () => {
-    for (const { p } of [a, b]) {
-      await p.getByRole('button', { name: 'Zapnout notifikace' }).click();
-      await cekejNa(() => p.locator('#banner .banner').count(), 0);
-    }
-    await probud(a.p); await a.p.waitForTimeout(400);
-    await a.p.click('[data-f=novy]');
-    await a.p.fill('dialog [name=nazev]', 'Drogerie');
-    await a.p.click('dialog [type=submit]');
-    await a.p.click('#b-moznosti');
-    await a.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
-    await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
-    await a.p.getByRole('button', { name: /Poslat do telefonu/ }).click();
-    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul]), [['B', 'Sdílený seznam']]);
-    await a.p.click('dialog header button');
-    // Klepnutí na notifikaci: service worker pošle otevřenému oknu adresu.
-    await b.p.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { url } })), zpravy[0].url);
+  await krok('nový seznam ve skupině dostanou všichni, položky se oznámí', async () => {
+    await zapniNotifikace(a.p); await zapniNotifikace(b.p);
+    await novySeznam(a.p, 'Drogerie');
+    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul, z.text]), [['B', 'Domácnost', 'Nový seznam: Drogerie (Počítač)']]);
+    await klepniNaNotifikaci(b.p, zpravy[0].url);
     await cekejNa(() => b.p.textContent('#seznam-nazev'), 'Drogerie');
-  });
-
-  await krok('přidané položky se oznámí druhému telefonu, klepnutí otevře seznam', async () => {
-    await b.p.waitForTimeout(400); // registrace B k novému seznamu
-    const pozvanka = zpravy.splice(0);
-    await pridej(a.p, 'Mýdlo');
-    await pridej(a.p, 'Šampon');
+    assert.deepEqual(await ouska(b.p), ['Nákup', 'Drogerie']);
+    zpravy.length = 0;
+    await pridej(a.p, 'Mýdlo'); await pridej(a.p, 'Šampon');
     await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul, z.text]), [
       ['B', 'Drogerie', 'Přibylo: Mýdlo (Počítač)'], ['B', 'Drogerie', 'Přibylo: Mýdlo, Šampon (Počítač)']]);
     await b.p.click('#ouska button:nth-child(1)');
-    await b.p.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { url } })), zpravy[1].url);
+    await klepniNaNotifikaci(b.p, zpravy[1].url);
     await cekejNa(() => b.p.textContent('#seznam-nazev'), 'Drogerie');
     await cekejNa(async () => (await nazvy(b.p)).sort(), ['Mýdlo', 'Šampon']);
-    zpravy.splice(0, 2, ...pozvanka);
   });
 
-  await krok('push v service workeru zobrazí notifikaci', async () => {
+  await krok('nová sdílená skupina se pošle do známého telefonu', async () => {
+    zpravy.length = 0;
+    await novaSkupina(a.p, 'Chata', 'Vytvořit a sdílet');
+    await a.p.getByRole('button', { name: /Poslat do telefonu/ }).click();
+    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul]), [['B', 'Sdílená skupina']]);
+    await zavri(a.p);
+    await klepniNaNotifikaci(b.p, zpravy[0].url);
+    await cekejNa(() => skupiny(b.p), ['Domácnost', 'Chata']);
+    await cekejNa(() => b.p.isVisible('#seznam-uvod'), true);
     const cdp = await b.ctx.newCDPSession(b.p);
     const reg = new Promise((r) => cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => e.registrations[0] && r(e.registrations[0].registrationId)));
     await cdp.send('ServiceWorker.enable');
     await cdp.send('ServiceWorker.deliverPushMessage', { origin: web.adresa, registrationId: await reg, data: JSON.stringify(zpravy[0]) });
-    await cekejNa(() => b.p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [n.title, n.body])), [['Sdílený seznam', zpravy[0].text]]);
+    await cekejNa(() => b.p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [n.title, n.body])), [['Sdílená skupina', zpravy[0].text]]);
   });
 
-  await krok('upozornění: vytvoření, doručení, posun opakovaného', async () => {
-    zpravy.length = 0;
+  await krok('událost ve sdílené skupině upozorní oba telefony, v nesdílené jen jeden', async () => {
+    await novaSkupina(a.p, 'Práce');
     await a.p.click('[data-zalozka=upozorneni]');
-    const zitra = new Date(Date.now() + 86400e3).toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
-    const nove = async (nazev, datum, cas, opakovani) => {
-      await a.p.click('#b-nove-upozorneni');
-      await a.p.fill('dialog [name=nazev]', nazev);
-      await a.p.fill('dialog [name=datum]', datum); await a.p.fill('dialog [name=cas]', cas);
-      await a.p.check(`dialog [name=opakovani][value="${opakovani}"]`);
-      await a.p.click('dialog [type=submit]');
-    };
-    await nove('Minulost', '2020-01-01', '08:00', 'none');
-    assert.match(await a.p.textContent('dialog .chyba'), /uplynul/);
-    await a.p.click('dialog header button');
+    zpravy.length = 0;
     await a.p.click('#b-nove-upozorneni');
-    await a.p.fill('dialog [name=datum]', zitra); await a.p.fill('dialog [name=cas]', '08:00');
-    await a.p.check('dialog [value=jine]');
-    await a.p.fill('dialog [name=pocet]', '2'); await a.p.selectOption('dialog [name=obdobi]', 't');
-    await a.p.check('dialog [name=den][value="1"]'); await a.p.check('dialog [name=den][value="4"]');
-    assert.match(await a.p.textContent('.shrnuti'), /pak každé 2 týdny: po, čt\.$/);
-    await snimek(a.p, '10-jine');
-    await a.p.fill('dialog [name=pocet]', '0');
-    assert.match(await a.p.textContent('.shrnuti'), /1 do 99/);
-    await a.p.check('dialog [value=denne]');
-    assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 8:00, pak denně.');
-    await snimek(a.p, '09-udalost');
-    await a.p.click('dialog header button');
-    await nove('Léky', zitra, '08:00', 'denne');
-    await nove('Vynést popelnici', zitra, '18:30', 'tydne');
-    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['8:00 · denně', '18:30 · týdně']);
-    await cekejNa(() => a.p.evaluate(() => JSON.parse(localStorage.seznamy_upozorneni).every((u) => u.synchr === u.zmeneno)), true, 'kopie na serveru');
-    await a.p.waitForTimeout(300);
-    await snimek(a.p, '03-upozorneni');
-    await web.tik();
-    assert.equal(zpravy.length, 0);
-    posunHodin = 86400e3 * 1.99;
+    assert.equal(await a.p.locator('dialog [name=skupina] option:checked').textContent(), 'Práce', 'výchozí je nesdílená');
+    await zavri(a.p);
+    await novaUdalost(a.p, 'Porada', zitra, '08:00', 'none');
+    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Domácnost (sdílená)');
+    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['8:00 · Práce', '18:30 · týdně · Domácnost']);
+    await cekejNa(async () => zpravy.map((z) => [z.kam, z.text]), [['B', 'Nová událost: Popelnice (Počítač)']]);
+    await snimek(a.p, '05-udalosti');
+    await b.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, ['Popelnice']);
+    zpravy.length = 0;
+    o.posunHodin = 86400e3 * 1.99;
     await web.tik(); await web.tik();
-    posunHodin = 0;
-    assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]).sort(), [['A', 'Léky'], ['A', 'Vynést popelnici']]);
+    o.posunHodin = 0;
+    assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]).sort(), [['A', 'Popelnice'], ['A', 'Porada'], ['B', 'Popelnice']]);
+    await skupina(a.p, 'Práce').click();
+    await cekejNa(() => udalosti(a.p), ['Porada']);
+    await skupina(a.p, 'Vše').click();
+    await cekejNa(async () => (await udalosti(a.p)).length, 2);
   });
 
-  await krok('úprava a sdílení upozornění', async () => {
-    await a.p.click('#upozorneni li:nth-child(1) > button');
-    await a.p.fill('dialog [name=nazev]', 'Léky ráno');
+  await krok('přesun události do sdílené skupiny a její smazání platí pro všechny', async () => {
+    await a.p.locator('#upozorneni li').filter({ hasText: 'Popelnice' }).locator('button').click();
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Chata (sdílená)' });
+    assert.match(await a.p.locator('dialog .tlumene').textContent(), /Domácnost/);
+    await snimek(a.p, '06-udalost');
     await a.p.click('dialog [type=submit]');
-    await cekejNa(async () => (await a.p.locator('#upozorneni .nazev').allTextContents())[0], 'Léky ráno');
-    await a.p.click('#upozorneni li:nth-child(1) > button');
-    await a.p.getByRole('button', { name: 'Sdílet událost' }).click();
-    await a.p.getByRole('button', { name: 'Vytvořit kód' }).click();
-    const k = await a.p.textContent('.kod');
-    await a.p.click('dialog header button');
+    await skupina(b.p, 'Chata').click();
+    await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, ['Popelnice']);
+    await skupina(b.p, 'Domácnost').click();
+    await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, []);
+    assert.equal(o.naServeru('upozorneni').filter((u) => u.nazev === 'Popelnice').length, 1);
+    await skupina(a.p, 'Chata').click();
+    await a.p.click('#upozorneni li > button');
+    await tlacitko(a.p, 'Smazat událost').click();
+    assert.match(await a.p.locator('dialog').last().textContent(), /zmizí všem/);
+    await tlacitko(a.p, 'Smazat').click();
+    await skupina(b.p, 'Chata').click();
+    await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, []);
+    await cekejNa(async () => o.naServeru('upozorneni').map((u) => u.nazev), ['Porada']);
+  });
+
+  await krok('přejmenování skupiny a smazání seznamu se projeví ostatním', async () => {
+    await b.p.click('[data-zalozka=seznamy]');
+    await skupina(b.p, 'Domácnost').click();
+    await b.p.click('#b-skupina');
+    await b.p.fill('dialog [name=nazev]', 'Doma');
+    await b.p.click('dialog [type=submit]');
+    await b.p.click('#ouska button:nth-child(2)');
+    await b.p.click('#b-moznosti');
+    await tlacitko(b.p, 'Smazat seznam').click();
+    await tlacitko(b.p, 'Smazat').click();
+    await cekejNa(() => ouska(b.p), ['Nákup']);
+    await a.p.click('[data-zalozka=seznamy]');
+    await skupina(a.p, /Dom/).click();
+    await cekejNa(async () => { await probud(a.p); return [await skupiny(a.p), await ouska(a.p)]; }, [['Doma', 'Chata', 'Práce'], ['Nákup']]);
+  });
+
+  await krok('bez připojení: obsah zůstane vidět, nový seznam se odešle později', async () => {
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Mléko', 'Brambory']);
+    await b.ctx.setOffline(true);
+    await b.p.reload();
+    await cekejNa(() => nazvy(b.p), ['Káva', 'Mléko', 'Brambory']);
+    await cekejNa(() => b.p.isVisible('#seznam-potiz'), true);
+    assert.match(await b.p.textContent('#seznam-potiz'), /Bez připojení/);
+    await radek(b.p, 'Káva').locator('label').click();
+    await cekejNa(async () => /Změna se neuložila/.test(await b.p.textContent('#hlaska')), true);
+    await cekejNa(() => skrtnute(b.p), ['Mléko'], 'neuložená změna se vrátí');
+    await snimek(b.p, '07-offline');
+    await novySeznam(b.p, 'Lékárna');
+    await pridej(b.p, 'Obvaz');
+    await cekejNa(() => nazvy(b.p), ['Obvaz']);
+    await b.ctx.setOffline(false);
+    await probud(b.p);
+    await cekejNa(async () => { await probud(a.p); return ouska(a.p); }, ['Nákup', 'Lékárna']);
+    await a.p.click('#ouska button:nth-child(2)');
+    await cekejNa(() => nazvy(a.p), ['Obvaz']);
+    await cekejNa(() => b.p.isVisible('#seznam-potiz'), false);
+    assert.equal(o.naServeru('seznam').filter((s) => s.nazev === 'Lékárna').length, 1);
+  });
+
+  await krok('opuštění skupiny ji druhému telefonu nechá', async () => {
+    await b.p.click('#b-skupina');
+    await snimek(b.p, '08-moznosti-skupiny');
+    await tlacitko(b.p, 'Opustit skupinu').click();
+    await tlacitko(b.p, 'Opustit').click();
+    await cekejNa(() => skupiny(b.p), ['Chata']);
+    await b.p.waitForTimeout(300);
+    zpravy.length = 0;
+    await pridej(a.p, 'Náplast');
+    await cekejNa(() => nazvy(a.p), ['Obvaz', 'Náplast']);
+    await a.p.waitForTimeout(400);
+    assert.equal(zpravy.length, 0, 'opuštěná skupina už neposílá notifikace');
+    // Připojení opsaným kódem.
     await b.p.click('#b-pripojit');
     await b.p.fill('dialog [name=kod]', 'ABC');
     await b.p.click('dialog [type=submit]');
     assert.match(await b.p.textContent('dialog .chyba'), /12 znaků/);
-    await b.p.fill('dialog [name=kod]', k.toLowerCase());
+    await b.p.fill('dialog [name=kod]', kod.toLowerCase());
     await b.p.click('dialog [type=submit]');
-    await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), ['Léky ráno']);
-    await b.p.click('#upozorneni label');
-    await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), []);
-    // Nová událost se dá sdílet rovnou a její vlastní opakování přežije úpravu.
-    await a.p.click('#b-nove-upozorneni');
-    await a.p.fill('dialog [name=nazev]', 'Kroužek');
-    await a.p.check('dialog [value=jine]'); await a.p.selectOption('dialog [name=obdobi]', 't');
-    await a.p.check('dialog [name=den][value="2"]');
-    await a.p.getByRole('button', { name: 'Vytvořit a sdílet' }).click();
-    const k2 = await a.p.textContent('.kod');
-    await a.p.click('dialog header button');
-    await b.p.goto(`${web.adresa}/#kod=${k2.replace(/-/g, '')}`);
-    await cekejNa(() => b.p.locator('#upozorneni .nazev').allTextContents(), ['Kroužek']);
-    await b.p.click('#upozorneni li > button');
-    assert.equal(await b.p.isChecked('dialog [name=den][value="2"]'), true);
-    assert.equal(await b.p.inputValue('dialog [name=pocet]'), '3');
-    await b.p.click('dialog header button');
-    await b.p.click('#upozorneni label');
-    await b.p.waitForTimeout(300);
-    await probud(a.p);
-    await cekejNa(async () => (await a.p.locator('#upozorneni .nazev').allTextContents()).includes('Kroužek'), false);
-    await b.p.waitForTimeout(300);
-    await probud(a.p);
-    await cekejNa(() => a.p.locator('#upozorneni .nazev').allTextContents(), ['Vynést popelnici']);
+    await cekejNa(() => skupiny(b.p), ['Chata', 'Doma']);
+    await cekejNa(() => ouska(b.p), ['Nákup', 'Lékárna']);
   });
 
-  await krok('bez připojení: aplikace se otevře, sdílený seznam zůstane vidět s hláškou', async () => {
-    await b.p.click('[data-zalozka=seznamy]');
-    await b.p.click('#ouska button:nth-child(1)');
-    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
-    zpravy.length = 0;
-    posunHodin += 11 * 60_000; // Kávu přidal B před chvílí, platí odstup mezi zprávami
-    await pridej(b.p, 'Med');
-    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul, /^Přibylo: Med/.test(z.text)]), [['A', 'Nákup', true]]);
-    await radek(b.p, 'Med').locator('button').click(); await b.p.click('dialog .nebezpecne');
-    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
-    await b.ctx.setOffline(true);
-    await b.p.reload();
-    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory']);
-    await cekejNa(() => b.p.isVisible('#seznam-potiz'), true);
-    assert.match(await b.p.textContent('#seznam-potiz'), /Bez připojení/);
-    await b.p.click('#polozky label >> nth=0');
-    await cekejNa(async () => /Změna se neuložila/.test(await b.p.textContent('#hlaska')), true);
-    await cekejNa(() => nazvy(b.p), ['Káva', 'Brambory'], 'neuložená změna se vrátí');
-    await snimek(b.p, '04-offline');
-    await b.p.click('[data-f=novy]');
-    await b.p.fill('dialog [name=nazev]', 'Místní');
-    await b.p.click('dialog [type=submit]');
-    await pridej(b.p, 'Sůl');
-    await cekejNa(() => nazvy(b.p), ['Sůl']);
-    await b.ctx.setOffline(false);
-    await probud(b.p);
-    await b.p.click('#ouska button:nth-child(1)');
-    await cekejNa(() => b.p.isVisible('#seznam-potiz'), false);
-  });
-
-  await krok('odebrání sdíleného seznamu ho druhému telefonu nechá', async () => {
-    await b.p.click('#b-moznosti');
-    await b.p.getByRole('button', { name: 'Odebrat z tohoto telefonu' }).click();
-    await b.p.getByRole('button', { name: 'Odebrat', exact: true }).click();
-    await cekejNa(() => b.p.textContent('#seznam-nazev'), 'Drogerie');
-    await a.p.click('[data-zalozka=seznamy]');
-    await a.p.click('#ouska button:nth-child(1)');
-    await cekejNa(async () => (await nazvy(a.p)).length, 4);
-  });
-
-  await krok('iPhone v Safari: upozornění na plochu, odmítnuté svolení nevadí', async () => {
-    const i = await telefon('I', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
+  await krok('iPhone v Safari: připojení nabídne kód pro aplikaci na ploše', async () => {
+    const i = await o.telefon('I', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
     await i.p.goto(`${web.adresa}/#kod=${kod}`);
     await cekejNa(() => i.p.locator('dialog .kod').count(), 1);
-    await snimek(i.p, '05-iphone');
-    await i.p.click('dialog header button');
+    await snimek(i.p, '09-iphone');
+    await zavri(i.p);
     await cekejNa(async () => /Přidat na plochu/.test(await i.p.textContent('#banner')), true);
-    const c = await telefon('C');
-    await c.ctx.clearPermissions();
-    await c.p.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'denied' }));
-    await c.p.reload();
-    await c.p.click('[data-zalozka=upozorneni]');
-    await cekejNa(async () => /zakázané/.test(await c.p.textContent('#banner')), true);
-    await i.ctx.close(); await c.ctx.close();
+    await i.ctx.close();
   });
 
   await krok('žádný vodorovný posun na 320 px, tmavý režim', async () => {
@@ -309,92 +338,145 @@ try {
       await a.p.click(`[data-zalozka=${z}]`);
       assert.ok(await a.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), z);
     }
+    await skupina(a.p, 'Práce').click();
+    const vyrez = await a.p.evaluate(() => ['#skupiny', '#skupiny [aria-current]'].map((x) => document.querySelector(x).getBoundingClientRect()).map((r) => [r.left, r.right]));
+    assert.ok(vyrez[1][0] >= vyrez[0][0] && vyrez[1][1] <= vyrez[0][1] + 1, 'vybraná skupina je vidět');
+    await skupina(a.p, 'Doma').click();
+    await snimek(a.p, '10-uzky');
     await a.p.setViewportSize({ width: 390, height: 844 });
+    await a.p.click('#ouska button:nth-child(1)');
     await a.p.evaluate(() => { document.getElementById('hlaska').hidden = true; });
-    await snimek(a.p, '06-seznam');
-    await a.p.click('#polozky li:nth-child(1) > button');
-    await snimek(a.p, '07-polozka');
-    await a.p.click('dialog header button');
+    await snimek(a.p, '11-seznam');
+    await a.p.click('#b-moznosti');
+    await snimek(a.p, '12-moznosti-seznamu');
+    await zavri(a.p);
     await a.p.emulateMedia({ colorScheme: 'dark' });
-    await snimek(a.p, '08-tmavy');
+    await snimek(a.p, '13-tmavy');
+  });
+  await web.zavri();
+}
+
+async function prevodStarychDat() {
+  const o = await prostredi();
+  const api = async (cesta, telo) => (await fetch(`${o.web.adresa}/api/${cesta}`, { method: 'POST', body: JSON.stringify(telo) })).json();
+  await krok('dřívější seznamy a události se vnoří do skupin a sdílení jim zůstane', async () => {
+    const polozka = { key: 'polozka01', nazev: 'Mléko', mnozstvi: null, jednotka: '', splneno: false };
+    const cas = { zacatek: Date.parse('2099-01-01T08:00Z'), opakovani: 'none', pasmo: 'Europe/Prague' };
+    const nakup = await api('sdilene', { typ: 'seznam', data: { nazev: 'Nákup', polozky: [polozka] } });
+    const popelnice = await api('sdilene', { typ: 'upozorneni', data: { nazev: 'Popelnice', ...cas } });
+    const stare = (id) => {
+      const spolecne = { telefony: [{ id: 'telefon0a', jmeno: 'Pixel' }], nacteno: Date.now(), potiz: null };
+      return {
+        seznamy: [
+          { id: `${id}seznam1`, sdilenyKod: nakup.kod, ...nakup.data, ...spolecne },
+          { id: `${id}seznam2`, sdilenyKod: null, typ: 'nakup', nazev: `Dárky ${id}`, polozky: [polozka], zmeneno: 1 }],
+        upozorneni: [
+          { id: `${id}udalost1`, sdilenyKod: popelnice.kod, ...popelnice.data, ...spolecne },
+          { id: `${id}udalost2`, sdilenyKod: null, pushKod: null, nazev: `Zubař ${id}`, ...cas, kdy: cas.zacatek, splneno: false, odeslano: null, zmeneno: 1 }],
+        nastaveni: { zarizeni: `telefon0${id}`, jmeno: id, aktivni: `${id}seznam1`, zalozka: 'seznamy' },
+      };
+    };
+    const [a, b] = [await o.telefon('a'), await o.telefon('b')];
+    const nahraj = (t, id) => t.p.evaluate((s) => { localStorage.clear(); for (const [k, v] of Object.entries(s)) localStorage.setItem(`seznamy_${k}`, JSON.stringify(v)); }, stare(id));
+    await nahraj(a, 'a'); await nahraj(b, 'b');
+    // První otevření nové verze může být bez připojení, převod se dokončí potom.
+    await a.ctx.route('**/api/**', (r) => r.abort());
+    await a.p.reload();
+    await cekejNa(() => skupiny(a.p), ['Nákup', 'Dárky a', 'Popelnice', 'Osobní']);
+    await cekejNa(() => nazvy(a.p), ['Mléko']);
+    await a.ctx.unroute('**/api/**');
+    await Promise.all([probud(a.p), b.p.reload()]);
+    const kody = (t) => t.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny).map((g) => [g.nazev, g.sdilenyKod, g.prevest]));
+    await cekejNa(async () => (await Promise.all([a, b].map(kody))).flat().every(([, , prevest]) => !prevest), true);
+    const [ka, kb] = [await kody(a), await kody(b)];
+    assert.deepEqual([ka[0], ka[2]], [kb[0], kb[2]], 'oba telefony mají tutéž skupinu');
+    assert.deepEqual(ka.map(([n, k]) => [n, Boolean(k)]), [['Nákup', true], ['Dárky a', false], ['Popelnice', true], ['Osobní', false]]);
+    assert.equal(o.naServeru('skupina').length, 2, 'nesdílené zůstaly jen v telefonu');
+    await b.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(() => b.p.locator('#upozorneni small').allTextContents(), ['čt 1. 1. 2099 9:00 · sdílená', 'čt 1. 1. 2099 9:00 · Osobní']);
+    await b.p.click('[data-zalozka=seznamy]');
+    await pridej(a.p, 'Káva');
+    await cekejNa(async () => { await probud(b.p); return nazvy(b.p); }, ['Káva', 'Mléko']);
+    await snimek(b.p, '14-prevod');
+    // Přesun bere poslední stav ze serveru, bez připojení se odmítne.
+    await a.ctx.route('**/api/**', (r) => r.abort());
+    await a.p.click('#b-moznosti');
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Popelnice (sdílená)' });
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(async () => /potřebuje připojení/.test(await a.p.textContent('dialog .chyba')), true);
+    await a.ctx.unroute('**/api/**');
+    await pridej(b.p, 'Rýže');
+    await cekejNa(() => o.naServeru('seznam')[0].polozky.length, 3);
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => skupina(a.p, 'Popelnice').getAttribute('aria-current'), 'true');
+    await cekejNa(async () => (await nazvy(a.p)).sort(), ['Káva', 'Mléko', 'Rýže']);
+    await skupina(b.p, 'Popelnice').click();
+    await cekejNa(async () => { await probud(b.p); return (await nazvy(b.p)).sort(); }, ['Káva', 'Mléko', 'Rýže']);
+    await cekejNa(async () => o.naServeru('seznam').length, 1, 'po přesunu nezbyla kopie');
+
+    // Telefon, který se aktualizuje až po přesunu, dostane jen skutečný stav.
+    const pozdni = await o.telefon('d');
+    await nahraj(pozdni, 'd');
+    await pozdni.p.reload();
+    await cekejNa(() => skupiny(pozdni.p), ['Popelnice', 'Dárky d', 'Osobní']);
+    await skupina(pozdni.p, 'Popelnice').click();
+    await cekejNa(async () => (await nazvy(pozdni.p)).sort(), ['Káva', 'Mléko', 'Rýže']);
   });
 
-  // Scénáře, které dřív vedly ke ztrátě dat nebo k tichému selhání.
-  const zpomal = (ctx, ms) => ctx.route('**/api/**', async (r) => { await new Promise((k) => setTimeout(k, ms)); await r.continue().catch(() => {}); });
-  const naServeru = (typ) => [...web.uloziste.sdilene.data.values()].map((z) => JSON.parse(z.text)).filter((z) => z.typ === typ).map((z) => z.data);
-  const zapisUpozorneni = async (p, nazev, datum, cas, opakovani) => {
-    await p.click('#b-nove-upozorneni');
-    await p.fill('dialog [name=nazev]', nazev);
-    await p.fill('dialog [name=datum]', datum); await p.fill('dialog [name=cas]', cas);
-    await p.check(`dialog [name=opakovani][value="${opakovani}"]`);
-    await p.click('dialog [type=submit]');
-  };
-
-  await krok('položka přidaná během vytváření kódu se neztratí', async () => {
-    const d = await telefon('D');
-    await d.p.click('#b-prvni');
-    await d.p.fill('dialog [name=nazev]', 'Zahrada');
-    await d.p.click('dialog [type=submit]');
-    await pridej(d.p, 'Hlína');
-    await zpomal(d.ctx, 500);
-    await d.p.click('#b-moznosti');
-    await d.p.locator('dialog').getByRole('button', { name: 'Sdílet seznam' }).click();
-    await d.p.getByRole('button', { name: 'Vytvořit kód' }).click();
-    await d.p.click('dialog header button');
-    await pridej(d.p, 'Semínka');
-    const zahrada = () => naServeru('seznam').find((s) => s.nazev === 'Zahrada')?.polozky.map((x) => x.nazev);
-    await cekejNa(zahrada, ['Hlína', 'Semínka']);
-    await cekejNa(() => nazvy(d.p), ['Hlína', 'Semínka']);
-
-    // Zavření aplikace uprostřed odesílání: zbytek odejde po dalším otevření.
-    for (const n of ['A', 'B', 'C']) await pridej(d.p, n);
-    await d.p.close();
-    await d.ctx.unroute('**/api/**');
-    assert.ok(zahrada().length < 5);
-    const znovu = await d.ctx.newPage();
-    await znovu.goto(web.adresa);
-    await cekejNa(zahrada, ['Hlína', 'Semínka', 'A', 'B', 'C']);
-    await d.ctx.close();
+  await krok('dřív rozeslaný kód seznamu vede do jeho skupiny', async () => {
+    const nakup = await api('sdilene', { typ: 'seznam', data: { nazev: 'Starý', polozky: [] } });
+    const c = await o.telefon('c');
+    await c.p.goto(`${o.web.adresa}/#kod=${nakup.kod}`);
+    await cekejNa(() => skupiny(c.p), ['Starý']);
+    await cekejNa(() => ouska(c.p), ['Starý']);
   });
+  await o.web.zavri();
+}
 
-  await krok('dvě okna téhož telefonu vytvoří na serveru jedinou kopii', async () => {
-    const e = await telefon('E');
-    await e.p.click('[data-zalozka=upozorneni]');
-    await e.p.getByRole('button', { name: 'Zapnout notifikace' }).click();
-    await cekejNa(() => e.p.locator('#banner .banner').count(), 0);
-    const druhe = await e.ctx.newPage();
-    await druhe.goto(web.adresa);
-    await e.ctx.setOffline(true);
-    await zapisUpozorneni(e.p, 'Dvě okna', '2099-01-31', '08:00', 'mesicne');
-    await cekejNa(async () => /čeká na odeslání/.test(await e.p.textContent('#upozorneni small')), true);
-    await zpomal(e.ctx, 100);
-    await e.ctx.setOffline(false);
-    await Promise.all([probud(e.p), probud(druhe)]);
-    await cekejNa(async () => /čeká na odeslání/.test(await e.p.textContent('#upozorneni small')), false);
-    await e.p.waitForTimeout(700);
-    assert.equal(naServeru('upozorneni').filter((u) => u.nazev === 'Dvě okna').length, 1);
-    await druhe.close();
-
-    // Splněné nesdílené upozornění na serveru nezůstává.
-    await e.p.click('#upozorneni label');
-    await cekejNa(() => naServeru('upozorneni').filter((u) => u.nazev === 'Dvě okna').length, 0);
-
-    // Zaniklá registrace, kterou nejde obnovit, se ukáže a jde znovu zapnout.
-    await e.p.evaluate(() => { localStorage.removeItem('test_sub'); window.puvodni = PushManager.prototype.subscribe; PushManager.prototype.subscribe = async () => { throw new Error('x'); }; });
-    await probud(e.p);
-    await cekejNa(() => e.p.locator('#banner .banner').count(), 1);
-    await e.p.evaluate(() => { PushManager.prototype.subscribe = window.puvodni; });
-    await e.p.getByRole('button', { name: 'Zapnout notifikace' }).click();
-    await cekejNa(() => e.p.locator('#banner .banner').count(), 0);
-    await e.ctx.close();
+async function udalostiVTelefonu() {
+  const o = await prostredi();
+  const a = await o.telefon('A');
+  await krok('událost bez skupiny: formulář, uložení, úprava, doručení', async () => {
+    await a.p.click('[data-zalozka=upozorneni]');
+    await zapniNotifikace(a.p);
+    await novaUdalost(a.p, 'Minulost', '2020-01-01', '08:00', 'none');
+    assert.match(await a.p.textContent('dialog .chyba'), /uplynul/);
+    await zavri(a.p);
+    await a.p.click('#b-nove-upozorneni');
+    await a.p.fill('dialog [name=datum]', zitra); await a.p.fill('dialog [name=cas]', '08:00');
+    await a.p.check('dialog [value=jine]');
+    await a.p.fill('dialog [name=pocet]', '2'); await a.p.selectOption('dialog [name=obdobi]', 't');
+    await a.p.check('dialog [name=den][value="1"]'); await a.p.check('dialog [name=den][value="4"]');
+    assert.match(await a.p.textContent('.shrnuti'), /pak každé 2 týdny: po, čt\.$/);
+    await a.p.fill('dialog [name=pocet]', '0');
+    assert.match(await a.p.textContent('.shrnuti'), /1 do 99/);
+    await a.p.check('dialog [value=denne]');
+    assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 8:00, pak denně.');
+    await zavri(a.p);
+    await novaUdalost(a.p, 'Léky', zitra, '08:00', 'denne');
+    await cekejNa(() => skupiny(a.p), ['Vše', 'Osobní']);
+    await a.p.click('#upozorneni li > button');
+    await a.p.fill('dialog [name=nazev]', 'Léky ráno');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => udalosti(a.p), ['Léky ráno']);
+    await cekejNa(() => a.p.evaluate(() => JSON.parse(localStorage.seznamy_upozorneni).every((u) => u.synchr === u.zmeneno)), true, 'kopie na serveru');
+    o.posunHodin = 86400e3 * 1.99;
+    await o.web.tik(); await o.web.tik();
+    o.posunHodin = 0;
+    assert.deepEqual(o.zpravy.map((z) => [z.kam, z.titul]), [['A', 'Léky ráno']]);
+    // Sdílením skupiny soukromá kopie zanikne a zůstane jediný záznam.
+    await skupina(a.p, 'Osobní').click();
+    await sdilejSkupinu(a.p);
+    await zavri(a.p);
+    await cekejNa(async () => [...o.web.uloziste.sdilene.data.values()].map((z) => JSON.parse(z.text)).filter((z) => z.typ === 'upozorneni').map((z) => Boolean(z.skupina)), [true]);
   });
 
   await krok('změna času u měsíčního na 31. zachová 31.', async () => {
-    const f = await telefon('F');
+    const f = await o.telefon('F');
     await f.p.clock.setFixedTime(new Date('2027-01-20T10:00:00+01:00'));
     await f.p.reload();
     await f.p.click('[data-zalozka=upozorneni]');
-    await zapisUpozorneni(f.p, 'Nájem', '2027-01-31', '08:00', 'mesicne');
+    await novaUdalost(f.p, 'Nájem', '2027-01-31', '08:00', 'mesicne');
     await f.p.clock.setFixedTime(new Date('2027-02-10T10:00:00+01:00'));
     await f.p.reload();
     await cekejNa(async () => /28\. 2\. 8:00/.test(await f.p.textContent('#upozorneni small')), true);
@@ -408,17 +490,220 @@ try {
     await f.ctx.close();
   });
 
-  await krok('stránka pro vytvoření klíčů dá platnou dvojici', async () => {
-    await a.p.goto(`${web.adresa}/klice.html`);
+  await krok('odmítnuté svolení nevadí, stránka pro vytvoření klíčů dá platnou dvojici', async () => {
+    const c = await o.telefon('C');
+    await c.ctx.clearPermissions();
+    await c.p.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'denied' }));
+    await c.p.reload();
+    await c.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(async () => /zakázané/.test(await c.p.textContent('#banner')), true);
+    await c.p.goto(`${o.web.adresa}/klice.html`);
     const { default: _, ...wp } = await import('web-push');
-    const [v, s] = [await a.p.inputValue('#VAPID_VEREJNY'), await a.p.inputValue('#VAPID_SOUKROMY')];
+    const [v, s] = [await c.p.inputValue('#VAPID_VEREJNY'), await c.p.inputValue('#VAPID_SOUKROMY')];
     wp.setVapidDetails('https://example.test', v, s);
   });
-
-  assert.deepEqual(chyby, [], 'chyby v konzoli');
-  console.log('\nVšechny kroky prošly.');
-} finally {
-  await prohlizec.close();
-  await web.zavri();
-  await rm(koren, { recursive: true });
+  await o.web.zavri();
 }
+
+// Scénáře, které dřív vedly ke ztrátě dat nebo k tichému selhání.
+async function soubehy() {
+  const o = await prostredi();
+  await krok('položka přidaná během sdílení skupiny se neztratí', async () => {
+    const d = await o.telefon('D');
+    await novaSkupina(d.p, 'Zahrada');
+    await novySeznam(d.p, 'Zahrada');
+    await pridej(d.p, 'Hlína');
+    await zpomal(d.ctx, 500);
+    await d.p.click('#b-skupina');
+    await tlacitko(d.p, 'Sdílet skupinu').click();
+    await tlacitko(d.p, 'Vytvořit kód').click();
+    await zavri(d.p);
+    await pridej(d.p, 'Semínka');
+    await d.p.waitForTimeout(600); // teď se odesílá obsah seznamu
+    await pridej(d.p, 'Konev');
+    const zahrada = () => o.naServeru('seznam').find((s) => s.nazev === 'Zahrada')?.polozky.map((x) => x.nazev);
+    await cekejNa(zahrada, ['Hlína', 'Semínka', 'Konev']);
+    await cekejNa(() => nazvy(d.p), ['Hlína', 'Semínka', 'Konev']);
+
+    // Zavření aplikace uprostřed odesílání: zbytek odejde po dalším otevření.
+    for (const n of ['A', 'B', 'C']) await pridej(d.p, n);
+    await d.p.close();
+    await d.ctx.unroute('**/api/**');
+    assert.ok(zahrada().length < 6);
+    const znovu = await d.ctx.newPage();
+    await znovu.goto(o.web.adresa);
+    await cekejNa(zahrada, ['Hlína', 'Semínka', 'Konev', 'A', 'B', 'C']);
+    // Ztracená odpověď serveru: opakování nevytvoří druhý seznam.
+    await znovu.route('**/api/sdilene', async (r) => { await r.fetch(); await r.abort(); }, { times: 1 });
+    await novySeznam(znovu, 'Kůlna');
+    await cekejNa(async () => o.naServeru('seznam').length, 2);
+    await pridej(znovu, 'Hřebíky');
+    await probud(znovu);
+    await cekejNa(async () => o.naServeru('seznam').filter((s) => s.nazev === 'Kůlna').map((s) => s.polozky.length), [1]);
+    assert.deepEqual(await ouska(znovu), ['Zahrada', 'Kůlna']);
+    await d.ctx.close();
+  });
+
+  await krok('dvojí Vytvořit kód a přejmenování během něj nic neztratí', async () => {
+    const d = await o.telefon('D2');
+    await novaSkupina(d.p, 'Dvakrát');
+    await novySeznam(d.p, 'Sklep');
+    await pridej(d.p, 'Víno');
+    await zpomal(d.ctx, 300);
+    for (let i = 0; i < 2; i++) {
+      await d.p.click('#b-skupina');
+      await tlacitko(d.p, 'Sdílet skupinu').click();
+      await tlacitko(d.p, 'Vytvořit kód').click();
+      await zavri(d.p);
+    }
+    await d.p.click('#b-skupina');
+    await d.p.fill('dialog [name=nazev]', 'Chalupa');
+    await d.p.click('dialog [type=submit]');
+    await cekejNa(async () => o.naServeru('skupina').map((g) => [g.nazev, g.cleni.length]).filter(([n]) => /Dvakrát|Chalupa/.test(n)), [['Chalupa', 1]]);
+    await probud(d.p); await d.p.waitForTimeout(800);
+    assert.deepEqual([await skupiny(d.p), await ouska(d.p), await nazvy(d.p)], [['Chalupa'], ['Sklep'], ['Víno']]);
+    await d.ctx.close();
+  });
+
+  await krok('položky zapsané bez připojení do nového seznamu přežijí krátký signál', async () => {
+    const d = await o.telefon('D3');
+    await novaSkupina(d.p, 'Signál', 'Vytvořit a sdílet');
+    await d.p.locator('.kod').waitFor(); await zavri(d.p);
+    await d.ctx.setOffline(true);
+    await novySeznam(d.p, 'Bouda');
+    await pridej(d.p, 'Hřeby'); await pridej(d.p, 'Kladivo');
+    // Projde jen založení seznamu, změny položek už ne.
+    await d.ctx.route('**/api/sdilene/*', (r) => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+    await d.ctx.setOffline(false);
+    const bouda = () => o.naServeru('seznam').find((s) => s.nazev === 'Bouda')?.polozky.map((x) => x.nazev);
+    await cekejNa(async () => { await probud(d.p); return Boolean(bouda()); }, true);
+    await d.p.waitForTimeout(300);
+    await d.p.reload();
+    await cekejNa(async () => (await nazvy(d.p)).sort(), ['Hřeby', 'Kladivo']);
+    await d.ctx.unroute('**/api/sdilene/*');
+    await radek(d.p, 'Hřeby').locator('label').click(); // čekající položky odejdou před ní
+    await cekejNa(bouda, ['Hřeby', 'Kladivo']);
+    await cekejNa(() => skrtnute(d.p), ['Hřeby']);
+    await d.ctx.close();
+  });
+
+  await krok('přesun ze sdílené do nesdílené skupiny vezme i čekající a cizí změny', async () => {
+    const [d, e] = [await o.telefon('D4'), await o.telefon('D5')];
+    await novaSkupina(d.p, 'Soukromá');
+    await novaSkupina(d.p, 'Společná');
+    const kod = await sdilejSkupinu(d.p); await zavri(d.p);
+    await e.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => skupiny(e.p), ['Společná']);
+    await d.ctx.setOffline(true);
+    await novySeznam(d.p, 'Dílna');
+    await pridej(d.p, 'Lepidlo');
+    await d.ctx.route('**/api/sdilene/*', (r) => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+    await d.ctx.setOffline(false);
+    await cekejNa(async () => { await probud(d.p); await probud(e.p); return ouska(e.p); }, ['Dílna']);
+    await pridej(e.p, 'Lak');
+    await cekejNa(() => o.naServeru('seznam').find((s) => s.nazev === 'Dílna').polozky.length, 1);
+    const presun = async () => {
+      await d.p.click('#b-moznosti');
+      await d.p.selectOption('dialog [name=skupina]', { label: 'Soukromá' });
+      await d.p.click('dialog [type=submit]');
+    };
+    await presun();
+    await cekejNa(async () => /potřebuje připojení/.test(await d.p.textContent('dialog .chyba')), true);
+    await zavri(d.p);
+    await d.ctx.unroute('**/api/sdilene/*');
+    await presun();
+    await cekejNa(() => skupina(d.p, 'Soukromá').getAttribute('aria-current'), 'true');
+    await cekejNa(async () => (await nazvy(d.p)).sort(), ['Lak', 'Lepidlo']);
+    assert.equal(o.naServeru('seznam').some((s) => s.nazev === 'Dílna'), false);
+    await cekejNa(async () => { await probud(e.p); return e.p.isVisible('#seznam-uvod'); }, true);
+
+    // Přesun mezi sdílenými, během kterého se načte původní skupina už bez seznamu.
+    await novaSkupina(d.p, 'Druhá', 'Vytvořit a sdílet');
+    await d.p.locator('.kod').waitFor(); await zavri(d.p);
+    await skupina(d.p, 'Společná').click();
+    await novySeznam(d.p, 'Půda');
+    await pridej(d.p, 'Žebřík');
+    await cekejNa(() => o.naServeru('seznam').find((s) => s.nazev === 'Půda')?.polozky.length, 1);
+    await d.ctx.route('**/api/presun', async (r) => { const v = await r.fetch(); await new Promise((k) => setTimeout(k, 700)); await r.fulfill({ response: v }); });
+    await d.p.click('#b-moznosti');
+    await d.p.selectOption('dialog [name=skupina]', { label: 'Druhá (sdílená)' });
+    await d.p.click('dialog [type=submit]');
+    await d.p.waitForTimeout(250); await probud(d.p);
+    await cekejNa(() => d.p.locator('dialog').count(), 0);
+    await cekejNa(async () => [await skupina(d.p, 'Druhá').getAttribute('aria-current'), await nazvy(d.p)], ['true', ['Žebřík']]);
+
+    // Zavření aplikace ve chvíli, kdy server už smazal, ale odpověď nepřišla.
+    await d.ctx.route('**/api/sdilene/*', async (r) => { if (r.request().method() !== 'DELETE') return r.continue(); await r.fetch(); return undefined; });
+    await d.p.click('#b-moznosti');
+    await d.p.selectOption('dialog [name=skupina]', { label: 'Soukromá' });
+    await d.p.click('dialog [type=submit]');
+    await cekejNa(async () => o.naServeru('seznam').some((s) => s.nazev === 'Půda'), false);
+    await d.p.close();
+    await d.ctx.unroute('**/api/sdilene/*');
+    const znovu = await d.ctx.newPage();
+    await znovu.goto(o.web.adresa);
+    await skupina(znovu, 'Soukromá').click();
+    await cekejNa(() => ouska(znovu), ['Dílna', 'Půda']);
+    await znovu.click('#ouska button:nth-child(2)');
+    await cekejNa(() => nazvy(znovu), ['Žebřík']);
+    await d.ctx.close(); await e.ctx.close();
+  });
+
+  await krok('převod dat přežije, když místo API odpovídá stránka hostingu', async () => {
+    const d = await o.telefon('D6');
+    await d.ctx.route('**/api/**', (r) => r.fulfill({ status: 404, contentType: 'text/html', body: '<h1>Not found</h1>' }));
+    await d.p.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem('seznamy_seznamy', JSON.stringify([{ id: 'staryseznam', sdilenyKod: 'CCCC00000001', typ: 'nakup', nazev: 'Nákup', polozky: [], zmeneno: 1 }]));
+    });
+    await d.p.reload();
+    await d.p.waitForTimeout(500);
+    assert.deepEqual([await skupiny(d.p), await ouska(d.p)], [['Nákup'], ['Nákup']]);
+    await d.ctx.unroute('**/api/**');
+    // Skutečné 404 z API: záznam někdo smazal, zmizí s hláškou.
+    await d.p.reload();
+    await cekejNa(async () => /mezitím někdo smazal/.test(await d.p.textContent('#hlaska')), true);
+    assert.deepEqual(await skupiny(d.p), []);
+    await d.ctx.close();
+  });
+
+  await krok('dvě okna téhož telefonu vytvoří na serveru jedinou kopii', async () => {
+    const e = await o.telefon('E');
+    await e.p.click('[data-zalozka=upozorneni]');
+    await zapniNotifikace(e.p);
+    const druhe = await e.ctx.newPage();
+    await druhe.goto(o.web.adresa);
+    await e.ctx.setOffline(true);
+    await novaUdalost(e.p, 'Dvě okna', '2099-01-31', '08:00', 'mesicne');
+    await cekejNa(async () => /čeká na odeslání/.test(await e.p.textContent('#upozorneni small')), true);
+    await zpomal(e.ctx, 100);
+    await e.ctx.setOffline(false);
+    await Promise.all([probud(e.p), probud(druhe)]);
+    await cekejNa(async () => /čeká na odeslání/.test(await e.p.textContent('#upozorneni small')), false);
+    await e.p.waitForTimeout(700);
+    assert.equal(o.naServeru('upozorneni').length, 1);
+    await druhe.close();
+
+    // Splněné nesdílené upozornění na serveru nezůstává.
+    await e.p.click('#upozorneni label');
+    await cekejNa(async () => o.naServeru('upozorneni').length, 0);
+
+    // Zaniklá registrace, kterou nejde obnovit, se ukáže a jde znovu zapnout.
+    await e.p.evaluate(() => { localStorage.removeItem('test_sub'); window.puvodni = PushManager.prototype.subscribe; PushManager.prototype.subscribe = async () => { throw new Error('x'); }; });
+    await probud(e.p);
+    await cekejNa(() => e.p.locator('#banner .banner').count(), 1);
+    await e.p.evaluate(() => { PushManager.prototype.subscribe = window.puvodni; });
+    await zapniNotifikace(e.p);
+    await e.ctx.close();
+  });
+  await o.web.zavri();
+}
+
+const vysledky = await Promise.allSettled([skupinyASdileni(), prevodStarychDat(), udalostiVTelefonu(), soubehy()]);
+await prohlizec.close();
+await rm(koren, { recursive: true });
+for (const v of vysledky) if (v.status === 'rejected') console.error('CHYBA', v.reason);
+if (chyby.length) console.error('CHYBY V KONZOLI', chyby);
+if (chyby.length || vysledky.some((v) => v.status === 'rejected')) process.exit(1);
+console.log('\nVšechny kroky prošly.');
+process.exit(0);

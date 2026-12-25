@@ -170,6 +170,164 @@ function sada(nazev, pripravUloziste) {
       assert.equal(zpravy.length, 1);
     });
 
+    // --- skupiny ---
+    const novaSkupina = () => volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'Domácnost' } });
+    const doSkupiny = (skupina, kod, typ, data, dalsi) => volej('POST', 'sdilene', {
+      typ, kod, skupina, od: { id: ID(1), jmeno: 'Telefon 1' }, ...dalsi,
+      data: { ...(typ === 'seznam' ? { nazev: 'Nákup', polozky: [] } : { nazev: 'Léky', zacatek: T0 + 3600e3, opakovani: 'none', pasmo: P }), ...data },
+    });
+    const [KS, KU] = ['AAAA00000001', 'AAAA00000002'];
+
+    test('skupina: seznam i událost patří všem telefonům skupiny', async () => {
+      const { kod: g } = await novaSkupina();
+      await prihlas(1, g); await prihlas(2, g);
+      assert.equal((await doSkupiny(g, KS, 'seznam')).status, 200);
+      await doSkupiny(g, KS, 'seznam'); // opakovaný požadavek
+      await doSkupiny(g, KU, 'upozorneni');
+      assert.deepEqual(zpravy.splice(0).map((z) => [z.kam, z.titul, z.text, z.url]), [
+        ['2', 'Domácnost', 'Nový seznam: Nákup (Telefon 1)', `/#kod=${KS}`],
+        ['2', 'Domácnost', 'Nová událost: Léky (Telefon 1)', `/#kod=${KU}`]]);
+      const o = await volej('GET', `sdilene/${g}`);
+      assert.deepEqual(o.obsah.map((c) => [c.kod, c.typ, c.data.nazev]), [[KS, 'seznam', 'Nákup'], [KU, 'upozorneni', 'Léky']]);
+      assert.equal(o.telefony.length, 2);
+      assert.equal((await volej('GET', `sdilene/${KS}`)).skupina, g);
+      // Přidaná položka i čas události jdou telefonům skupiny.
+      await volej('POST', `sdilene/${KS}`, { op: 'pridat', polozka: polozka(1), od: { id: ID(2), jmeno: 'Telefon 2' } });
+      assert.deepEqual(zpravy.splice(0).map((z) => [z.kam, z.text]), [['1', 'Přibylo: Věc 1 (Telefon 2)']]);
+      ted = T0 + 3600e3; await api.tik();
+      assert.deepEqual(zpravy.splice(0).map((z) => z.kam).sort(), ['1', '2']);
+      // Kdo skupinu opustí, už nic nedostává.
+      await volej('POST', 'odhlasit', { zarizeni: ID(2), kody: [g] });
+      await volej('POST', `sdilene/${KS}`, { op: 'pridat', polozka: polozka(2), od: { id: ID(1), jmeno: 'Telefon 1' } });
+      assert.equal(zpravy.length, 0);
+    });
+
+    test('skupina: opakování po výpadku jde telefonům skupiny', async () => {
+      const { kod: g } = await novaSkupina();
+      await prihlas(1, g);
+      await doSkupiny(g, KU, 'upozorneni');
+      stavPush = () => 503;
+      ted = T0 + 3600e3; await api.tik();
+      stavPush = () => 201;
+      ted += 60e3; await api.tik();
+      assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]), [['1', 'Léky']]);
+    });
+
+    test('skupina: přejmenování, smazání člena, souběžné přidání', async () => {
+      const { kod: g } = await novaSkupina();
+      const kody = ['AAAA0000000A', 'AAAA0000000B', 'AAAA0000000C'];
+      const v = await Promise.all(kody.map((k) => doSkupiny(g, k, 'seznam')));
+      assert.deepEqual(v.map((x) => x.status), [200, 200, 200]);
+      assert.equal((await volej('GET', `sdilene/${g}`)).obsah.length, 3);
+      assert.equal((await volej('POST', `sdilene/${g}`, { op: 'prejmenovat', nazev: 'Chata' })).data.nazev, 'Chata');
+      await volej('DELETE', `sdilene/${kody[1]}`);
+      assert.deepEqual((await volej('GET', `sdilene/${g}`)).data.cleni.map((c) => c.kod).sort(), [kody[0], kody[2]]);
+      assert.equal((await volej('DELETE', `sdilene/${g}`)).status, 400);
+      assert.equal((await volej('POST', `sdilene/${g}`, { op: 'pridat', polozka: polozka(1) })).status, 400);
+      assert.equal((await doSkupiny('000000000000', 'AAAA0000000D', 'seznam')).status, 404);
+      assert.equal((await doSkupiny(kody[0], 'AAAA0000000D', 'seznam')).status, 404, 'seznam není skupina');
+      const { kod: g2 } = await novaSkupina();
+      assert.equal((await doSkupiny(g2, kody[0], 'seznam')).status, 409, 'kód z jiné skupiny');
+      assert.equal((await volej('GET', `sdilene/${g2}`)).obsah.length, 0);
+    });
+
+    test('událost přesunutá do skupiny: kopie zmizí a doručený termín se neopakuje', async () => {
+      const { kod: g } = await novaSkupina();
+      await prihlas(1, g);
+      const kopie = (kod, opakovani) => volej('POST', 'sdilene', {
+        typ: 'upozorneni', kod, data: { nazev: 'Léky', zacatek: T0, opakovani, pasmo: P },
+        telefon: { zarizeni: ID(1), jmeno: 'A', sub: sub(1) },
+      });
+      await kopie('BBBB00000001', 'none'); await kopie('BBBB00000002', 'denne'); await kopie('BBBB00000003', 'denne');
+      ted = T0 + 60e3; await api.tik();
+      assert.equal(zpravy.splice(0).length, 3);
+      await doSkupiny(g, KU, 'upozorneni', { zacatek: T0 }, { pushKod: 'BBBB00000001' });
+      const denni = await doSkupiny(g, KS, 'upozorneni', { zacatek: T0, opakovani: 'denne' }, { pushKod: 'BBBB00000002' });
+      assert.equal(denni.data.kdy, T0 + 23 * 3600e3, 'další den ve stejný místní čas, mezi nimi začíná letní čas');
+      assert.equal((await volej('GET', 'sdilene/BBBB00000001')).status, 404);
+      await api.tik();
+      assert.equal(zpravy.length, 0);
+      ted = denni.data.kdy + 60e3; await api.tik();
+      assert.equal(zpravy.length, 2, 'zbylá kopie a jedna přesunutá');
+      // Bez kopie rozhoduje telefon: proběhlá se neoznámí, zpožděně odeslaná ano.
+      zpravy.length = 0;
+      await doSkupiny(g, 'AAAA00000003', 'upozorneni', { zacatek: T0, odeslano: T0 });
+      await doSkupiny(g, 'AAAA00000004', 'upozorneni', { nazev: 'Pozdě', zacatek: T0 });
+      await api.tik();
+      assert.deepEqual(zpravy.map((z) => z.titul), ['Pozdě']);
+    });
+
+    test('přesun mezi skupinami: tentýž záznam, změny i notifikace jdou za ním', async () => {
+      const [{ kod: x }, { kod: y }] = [await novaSkupina(), await novaSkupina()];
+      await prihlas(1, x); await prihlas(2, x); await prihlas(1, y); await prihlas(3, y);
+      await doSkupiny(x, KS, 'seznam');
+      zpravy.length = 0;
+      const telo = { kod: KS, skupina: y, od: { id: ID(1), jmeno: 'A' } };
+      const pridani = volej('POST', `sdilene/${KS}`, { op: 'pridat', polozka: polozka(1) });
+      assert.equal((await volej('POST', 'presun', telo)).status, 200);
+      await pridani;
+      await volej('POST', 'presun', telo); // ztracená odpověď
+      const obsah = async (g) => (await volej('GET', `sdilene/${g}`)).obsah.map((c) => [c.kod, c.data.polozky.length]);
+      assert.deepEqual([await obsah(x), await obsah(y)], [[], [[KS, 1]]]);
+      assert.deepEqual(zpravy.splice(0).map((z) => [z.kam, z.text]), [['3', 'Nový seznam: Nákup (A)']]);
+      await volej('POST', `sdilene/${KS}`, { op: 'pridat', polozka: polozka(2), od: { id: ID(1), jmeno: 'A' } });
+      assert.deepEqual(zpravy.map((z) => z.kam), ['3']);
+      assert.equal((await volej('POST', 'presun', { kod: KS, skupina: '000000000000' })).status, 404);
+      assert.equal((await volej('POST', 'presun', { kod: '000000000000', skupina: y })).status, 404);
+      assert.equal((await volej('POST', 'presun', { kod: x, skupina: y })).status, 400, 'skupina do skupiny nepatří');
+      assert.equal((await volej('DELETE', `sdilene/${KS}`)).data.polozky.length, 2, 'smazání vrátí poslední stav');
+    });
+
+    test('souběžný přesun tam a zpátky záznam neztratí', async () => {
+      const [{ kod: x }, { kod: y }] = [await novaSkupina(), await novaSkupina()];
+      await doSkupiny(x, KS, 'seznam');
+      for (let i = 0; i < 25; i++) {
+        await Promise.all([y, x].map(async (skupina, j) => {
+          if (j) await new Promise((k) => setTimeout(k, i % 5));
+          return volej('POST', 'presun', { kod: KS, skupina });
+        }));
+        const obsah = await Promise.all([x, y].map(async (g) => (await volej('GET', `sdilene/${g}`)).obsah.length));
+        assert.equal(obsah[0] + obsah[1], 1, `pokus ${i}`);
+      }
+    });
+
+    test('kopie události přesunuté mezi nesdílené neopakuje doručený termín', async () => {
+      const kopie = (kod, opakovani) => volej('POST', 'sdilene', {
+        typ: 'upozorneni', kod, data: { nazev: 'Léky', zacatek: T0, opakovani, pasmo: P, odeslano: T0 },
+        telefon: { zarizeni: ID(1), jmeno: 'A', sub: sub(1) },
+      });
+      await kopie('BBBB00000001', 'denne'); await kopie('BBBB00000002', 'none');
+      ted = T0 + 60e3; await api.tik();
+      assert.equal(zpravy.length, 0);
+    });
+
+    test('převod: oba telefony dostanou stejnou skupinu a sdílení zůstane', async () => {
+      const { kod } = await novySeznam([polozka(1)]);
+      await prihlas(1, kod); await prihlas(2, kod);
+      const v = await Promise.all([1, 2, 3].map(() => volej('POST', 'prevest', { kod })));
+      const g = v[0].kod;
+      assert.deepEqual(v.map((x) => x.kod), [g, g, g]);
+      assert.notEqual(g, kod);
+      const o = await volej('GET', `sdilene/${g}`);
+      assert.deepEqual([o.data.nazev, o.obsah.map((c) => c.kod), o.telefony.map((t) => t.id).sort()], ['Nákup', [kod], [ID(1), ID(2)]]);
+      assert.equal((await api.sdilene.list()).blobs.length, 2, 'nezbyla skupina navíc');
+      assert.equal((await volej('POST', 'prevest', { kod: g })).kod, g);
+      assert.equal((await volej('POST', 'prevest', { kod: '000000000000' })).status, 404);
+      // Dosud neaktualizovaný telefon pracuje dál s kódem seznamu.
+      await prihlas(3, kod);
+      await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2), od: { id: ID(1), jmeno: 'A' } });
+      assert.deepEqual(zpravy.map((z) => z.kam).sort(), ['2', '3']);
+    });
+
+    test('vyprázdnění smaže jen škrtnuté položky, které telefon viděl', async () => {
+      const { kod } = await novySeznam([polozka(1, { splneno: true }), polozka(2), polozka(3, { splneno: true }), polozka(4, { splneno: true })]);
+      const nazvy = (o) => o.data.polozky.map((p) => p.nazev);
+      assert.deepEqual(nazvy(await volej('POST', `sdilene/${kod}`, { op: 'vyprazdnit', klice: ['polozka1', 'polozka2', 'polozka3'] })), ['Věc 2', 'Věc 4']);
+      const zpet = { op: 'vratit', polozky: [polozka(1, { splneno: true }), polozka(2)] };
+      assert.deepEqual(nazvy(await volej('POST', `sdilene/${kod}`, zpet)), ['Věc 2', 'Věc 4', 'Věc 1']);
+      assert.equal((await volej('POST', `sdilene/${kod}`, { op: 'vyprazdnit' })).status, 400);
+    });
+
     test('registrace: opakovaná nepřidá duplicitu, odhlášení ji odebere', async () => {
       const { kod } = await novySeznam();
       await prihlas(1, kod); await prihlas(1, kod);

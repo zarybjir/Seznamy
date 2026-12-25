@@ -3,7 +3,7 @@
 import { dalsiTermin, platnePasmo, rozeberOpakovani } from './cas.js';
 
 export const LIMITY = {
-  nazev: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, telefonu: 20, kodu: 200, telo: 200_000,
+  nazev: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 200_000,
 };
 export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
 export const OPAKOVANI = {
@@ -80,6 +80,13 @@ export function seznam(v, ted) {
   return { typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, zmeneno: ted };
 }
 
+// Skupina drží jen název a odkazy na své seznamy a události. Ty zůstávají
+// samostatnými záznamy, takže se dají měnit souběžně.
+export function skupina(v, ted) {
+  if (!jeObjekt(v)) throw new Chyba('Neplatná skupina.');
+  return { nazev: text(v.nazev, LIMITY.nazev, 'Název'), cleni: [], zmeneno: ted };
+}
+
 function casovaCast({ zacatek, opakovani, pasmo }) {
   if (!Number.isSafeInteger(zacatek) || zacatek < Date.UTC(2020, 0) || zacatek > Date.UTC(2100, 0)) {
     throw new Chyba('Neplatné datum nebo čas.');
@@ -117,7 +124,7 @@ const OPERACE_SEZNAM = {
     const p = polozka(op.polozka);
     if (s.polozky.some((x) => x.key === p.key)) return; // opakovaně odeslaný požadavek
     if (s.polozky.length >= LIMITY.polozek) {
-      throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek. Místo uvolní smazání splněných.`);
+      throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek. Místo uvolní vyprázdnění seznamu.`);
     }
     s.polozky.push(p);
   },
@@ -127,6 +134,24 @@ const OPERACE_SEZNAM = {
   },
   splnit(s, op) { najdi(s, op.key).splneno = logicka(op.splneno); },
   smazat(s, op) { s.polozky = s.polozky.filter((x) => x.key !== op.key); },
+  // Smaže jen škrtnuté položky, které telefon viděl. Co mezitím škrtl nebo vrátil
+  // někdo jiný, zůstane.
+  vyprazdnit(s, op) {
+    if (!Array.isArray(op.klice) || op.klice.length > LIMITY.polozek) throw new Chyba('Neplatná změna.');
+    const klice = new Set(op.klice);
+    s.polozky = s.polozky.filter((p) => !(p.splneno && klice.has(p.key)));
+  },
+  vratit(s, op) {
+    if (!Array.isArray(op.polozky)) throw new Chyba('Neplatná změna.');
+    const mam = new Set(s.polozky.map((p) => p.key));
+    const nove = op.polozky.map(polozka).filter((p) => !mam.has(p.key));
+    if (s.polozky.length + nove.length > LIMITY.polozek) throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek.`);
+    s.polozky.push(...nove);
+  },
+  prejmenovat(s, op) { s.nazev = text(op.nazev, LIMITY.nazev, 'Název'); },
+};
+
+const OPERACE_SKUPINA = {
   prejmenovat(s, op) { s.nazev = text(op.nazev, LIMITY.nazev, 'Název'); },
 };
 
@@ -154,13 +179,16 @@ const OPERACE_UPOZORNENI = {
   splnit(u, op, ted) { nastavSplneno(u, logicka(op.splneno), ted); },
 };
 
-// Vrátí změněnou kopii, vstup zůstává beze změny.
+const OPERACE = { seznam: OPERACE_SEZNAM, upozorneni: OPERACE_UPOZORNENI, skupina: OPERACE_SKUPINA };
+
+// Vrátí změněnou kopii, vstup zůstává beze změny. `zmeneno` vždy roste, i když se
+// hodiny serverů trochu liší: telefon podle něj pozná novější stav.
 export function proved(typ, data, op, ted) {
-  const operace = typ === 'seznam' ? OPERACE_SEZNAM : OPERACE_UPOZORNENI;
+  const operace = OPERACE[typ];
   if (!jeObjekt(op) || typeof op.op !== 'string' || !Object.hasOwn(operace, op.op)) throw new Chyba('Neznámá změna.');
   const kopie = structuredClone(data);
   operace[op.op](kopie, op, ted);
-  kopie.zmeneno = ted;
+  kopie.zmeneno = Math.max(ted, (data.zmeneno ?? 0) + 1);
   return kopie;
 }
 
