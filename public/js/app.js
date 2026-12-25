@@ -398,8 +398,8 @@ async function pripoj(kod) {
       h('p', {}, 'Aplikace na ploše má data oddělená od prohlížeče. Připojení v ní: tlačítko Připojit kódem a vložit tento kód.'),
       h('p', { class: 'kod' }, zobrazKod(kod)),
       h('button', { type: 'button', class: 'hlavni', onclick: () => kopiruj(zobrazKod(kod), 'Kód') }, 'Kopírovat kód')));
-  } else {
-    hlaska(nove ? `Připojeno: ${z.nazev}` : `Už je připojeno: ${z.nazev}`);
+  } else if (nove) {
+    hlaska(`Připojeno: ${z.nazev}`);
   }
 }
 

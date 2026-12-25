@@ -65,7 +65,7 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Push notifikace ve třech případech:
   1. přijde sdílený seznam nebo upozornění (odesílá se hned, bez plánovače),
   2. nastal čas upozornění (odesílá `/api/tik`),
-  3. někdo jiný přidal položku do sdíleného seznamu (od téhož telefonu nejvýš jednou za 10 minut).
+  3. někdo jiný přidal položku do sdíleného seznamu (odesílá se hned, položky od téhož telefonu z 10 minut se skládají do jedné zprávy).
 - Instalovatelná na plochu, funguje offline (kromě sdílených dat).
 
 ## Mimo rozsah
@@ -120,6 +120,9 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   to i pro dřív uložené a sdílené položky a formát dat se nemění. Oproti Kuchapce
   přibyla Drogerie a porovnání bez háčků.
 - 2026-12-24: Formulář události ukazuje, kdy notifikace přijde, stejným výpočtem jako uložení.
+- 2026-12-25: Oznamuje se každá přidaná položka, ne jen první za 10 minut. Další zpráva
+  nahradí předchozí, vyjmenuje celou dávku a zvuk má jen první. Důvod: zadání; dřív se
+  druhá a další položka neoznámila vůbec.
 
 ## Později
 

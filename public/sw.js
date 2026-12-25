@@ -36,7 +36,7 @@ self.addEventListener('push', (e) => {
   let z = {};
   try { z = e.data.json(); } catch { /* zobrazí se obecný text */ }
   e.waitUntil(self.registration.showNotification(z.titul ?? 'Seznamy', {
-    body: z.text ?? '', tag: z.tag, renotify: Boolean(z.tag),
+    body: z.text ?? '', tag: z.tag, renotify: Boolean(z.tag) && !z.tise,
     icon: '/ikony/192.png', badge: '/ikony/odznak.png', data: { url: z.url ?? '/' },
   }));
 });

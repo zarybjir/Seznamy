@@ -142,6 +142,20 @@ try {
     await cekejNa(() => b.p.textContent('#seznam-nazev'), 'Drogerie');
   });
 
+  await krok('přidané položky se oznámí druhému telefonu, klepnutí otevře seznam', async () => {
+    await b.p.waitForTimeout(400); // registrace B k novému seznamu
+    const pozvanka = zpravy.splice(0);
+    await pridej(a.p, 'Mýdlo');
+    await pridej(a.p, 'Šampon');
+    await cekejNa(async () => zpravy.map((z) => [z.kam, z.titul, z.text]), [
+      ['B', 'Drogerie', 'Přibylo: Mýdlo (Počítač)'], ['B', 'Drogerie', 'Přibylo: Mýdlo, Šampon (Počítač)']]);
+    await b.p.click('#ouska button:nth-child(1)');
+    await b.p.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { url } })), zpravy[1].url);
+    await cekejNa(() => b.p.textContent('#seznam-nazev'), 'Drogerie');
+    await cekejNa(async () => (await nazvy(b.p)).sort(), ['Mýdlo', 'Šampon']);
+    zpravy.splice(0, 2, ...pozvanka);
+  });
+
   await krok('push v service workeru zobrazí notifikaci', async () => {
     const cdp = await b.ctx.newCDPSession(b.p);
     const reg = new Promise((r) => cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => e.registrations[0] && r(e.registrations[0].registrationId)));

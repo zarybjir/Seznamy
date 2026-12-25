@@ -208,26 +208,41 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return { ok: true };
   }
 
-  // Změna sdíleného záznamu. O přidané položce se dozvědí ostatní telefony, ale při
-  // psaní celého nákupu jen jednou: další zpráva od téhož telefonu až po odstupu.
+  // „1,5 l Mléko, Chléb a další (3)“
+  function vyjmenuj(polozky) {
+    const nazvy = polozky.slice(-10).map((p) => [
+      p.mnozstvi === null ? '' : String(p.mnozstvi).replace('.', ','), p.jednotka, p.nazev,
+    ].filter(Boolean).join(' '));
+    const dalsi = polozky.length - nazvy.length;
+    return `${nazvy.join(', ')}${dalsi ? ` a další (${dalsi})` : ''}`;
+  }
+
+  // Změna sdíleného záznamu. O každé přidané položce se dozvědí ostatní telefony.
+  // Položky od téhož telefonu z posledních 10 minut se skládají do jedné zprávy:
+  // nová nahradí předchozí a zvuk má jen první z nich.
   async function zmenSdilene(kod, op) {
-    let nazev = null;
+    let davka = null;
     const { typ, data } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()), (z, nova) => {
-      nazev = null; // funkce může při souběhu proběhnout víckrát
+      davka = null; // funkce může při souběhu proběhnout víckrát
       const od = op.od?.id;
       if (op.op !== 'pridat' || op.tise || typeof od !== 'string' || !/^[a-z0-9]{8,40}$/.test(od)) return undefined;
       if (nova.polozky.length === z.data.polozky.length) return undefined; // opakovaný požadavek
-      const oznameno = Object.fromEntries(Object.entries(z.oznameno ?? {}).filter(([, t]) => t > ted() - OZNAMENI_ODSTUP));
-      if (oznameno[od]) return undefined;
-      nazev = nova.polozky.at(-1).nazev;
-      return { ...oznameno, [od]: ted() };
+      // oznameno: { telefon: [[klíč položky, čas přidání]] }
+      const oznameno = Object.fromEntries(Object.entries(z.oznameno ?? {})
+        .map(([id, p]) => [id, Array.isArray(p) ? p.filter(([, t]) => t > ted() - OZNAMENI_ODSTUP) : []])
+        .filter(([, p]) => p.length));
+      davka = [...(oznameno[od] ?? []), [nova.polozky.at(-1).key, ted()]].slice(-50);
+      return { ...oznameno, [od]: davka };
     });
-    if (nazev) {
+    if (davka) {
       // Změna už je uložená, takže neúspěšná notifikace nesmí vrátit chybu.
       try {
         const cile = (await telefony(kod)).filter((t) => t.id !== op.od.id);
+        const klice = new Set(davka.map(([k]) => k));
+        const pridane = data.polozky.filter((p) => klice.has(p.key) && !p.splneno);
         await posliNa(kod, cile, {
-          titul: data.nazev, text: `Přibylo: ${nazev} (${text(op.od.jmeno, 40, 'Název telefonu')})`, url: `/#kod=${kod}`, tag: kod,
+          titul: data.nazev, text: `Přibylo: ${vyjmenuj(pridane)} (${text(op.od.jmeno, 40, 'Název telefonu')})`,
+          url: `/#kod=${kod}`, tag: kod, tise: davka.length > 1,
         }, 1);
       } catch (e) { console.error('oznámení položky', e.message); }
     }

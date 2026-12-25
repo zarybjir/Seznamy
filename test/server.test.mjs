@@ -120,25 +120,54 @@ function sada(nazev, pripravUloziste) {
       assert.equal((await volej('POST', 'poslat', { kod: b.kod, pres: a.kod, komu: ID(9), od: 'x' })).status, 404);
     });
 
-    test('přidaná položka: ostatní dostanou zprávu, celý nákup jen jednu', async () => {
+    test('přidaná položka: ostatní se dozvědí o každé, dávka se skládá do jedné zprávy', async () => {
       const { kod } = await novySeznam();
       await prihlas(1, kod); await prihlas(2, kod);
-      const pridej = (n, od, dalsi) => volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(n), od: { id: ID(od), jmeno: `Telefon ${od}` }, ...dalsi });
-      await pridej(1, 1); await pridej(1, 1); await pridej(2, 1);
-      assert.deepEqual(zpravy, [{ kam: '2', titul: 'Nákup', text: 'Přibylo: Věc 1 (Telefon 1)', url: `/#kod=${kod}`, tag: kod }]);
+      const pridej = (n, od, dalsi) => volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(n, n === 2 ? { mnozstvi: 1.5, jednotka: 'l' } : {}), od: { id: ID(od), jmeno: `Telefon ${od}` }, ...dalsi });
+      const texty = () => zpravy.splice(0).map((z) => [z.kam, z.text, z.tise]);
+      await pridej(1, 1);
+      assert.deepEqual(zpravy, [{ kam: '2', titul: 'Nákup', text: 'Přibylo: Věc 1 (Telefon 1)', url: `/#kod=${kod}`, tag: kod, tise: false }]);
+      texty();
+      await pridej(1, 1); // opakovaně odeslaný požadavek
+      assert.deepEqual(texty(), []);
+      await pridej(2, 1);
+      assert.deepEqual(texty(), [['2', 'Přibylo: Věc 1, 1,5 l Věc 2 (Telefon 1)', true]]);
       await pridej(3, 2);
-      assert.deepEqual(zpravy.map((z) => z.kam), ['2', '1']);
-      ted += 11 * 60e3;
-      await pridej(4, 1, { tise: true });
+      assert.deepEqual(texty(), [['1', 'Přibylo: Věc 3 (Telefon 2)', false]]);
       await volej('POST', `sdilene/${kod}`, { op: 'splnit', key: 'polozka1', splneno: true, od: { id: ID(1), jmeno: 'x' } });
-      assert.equal(zpravy.length, 2);
+      await pridej(4, 1, { tise: true });
+      assert.deepEqual(texty(), []);
       await pridej(5, 1);
-      assert.equal(zpravy.length, 3);
+      assert.deepEqual(texty(), [['2', 'Přibylo: 1,5 l Věc 2, Věc 5 (Telefon 1)', true]], 'splněná se už neuvádí');
+      ted += 11 * 60e3;
+      await pridej(6, 1);
+      assert.deepEqual(texty(), [['2', 'Přibylo: Věc 6 (Telefon 1)', false]], 'po odstupu nová dávka');
+      for (let n = 7; n < 20; n++) await pridej(n, 1);
+      assert.match(texty().at(-1)[1], /^Přibylo: Věc 10, .*Věc 19 a další \(4\) \(Telefon 1\)$/);
       // Nedoručitelná zpráva ani chybný odesílatel nesmí shodit uložení.
-      ted += 11 * 60e3; stavPush = () => 503;
-      assert.equal((await pridej(6, 1)).status, 200);
-      assert.equal((await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(7), od: 'nesmysl' })).data.polozky.length, 7);
+      stavPush = () => 503;
+      assert.equal((await pridej(20, 1)).status, 200);
+      assert.equal((await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(21), od: 'nesmysl' })).data.polozky.length, 21);
       assert.equal((await volej('GET', `sdilene/${kod}`)).oznameno, undefined);
+    });
+
+    test('telefon přihlášený až po první položce dostane zprávu o další hned', async () => {
+      const { kod } = await novySeznam();
+      await prihlas(1, kod);
+      const pridej = (n) => volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(n), od: { id: ID(1), jmeno: 'A' } });
+      await pridej(1);
+      await prihlas(2, kod);
+      ted += 60e3; await pridej(2);
+      assert.deepEqual(zpravy.map((z) => [z.kam, z.text]), [['2', 'Přibylo: Věc 1, Věc 2 (A)']]);
+    });
+
+    test('záznam o oznámení ve starém tvaru nevadí', async () => {
+      const { kod } = await novySeznam();
+      await prihlas(1, kod); await prihlas(2, kod);
+      const z = await api.sdilene.get(kod, { type: 'json' });
+      await api.sdilene.setJSON(kod, { ...z, oznameno: { [ID(1)]: ted } });
+      await volej('POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(1), od: { id: ID(1), jmeno: 'A' } });
+      assert.equal(zpravy.length, 1);
     });
 
     test('registrace: opakovaná nepřidá duplicitu, odhlášení ji odebere', async () => {
