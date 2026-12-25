@@ -1,16 +1,12 @@
-// API a tik proti podstrčenému úložišti: v paměti a přes skutečnou knihovnu
-// Netlify Blobs s jejím místním serverem.
+// API a tik proti dvěma úložištím: v paměti a v SQLite jako v produkci.
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { getStore } from '@netlify/blobs';
-import { BlobsServer } from '@netlify/blobs/server';
+import { DatabaseSync } from 'node:sqlite';
 import { naMs } from '../public/js/cas.js';
 import { ABECEDA, prectiKod, zobrazKod } from '../public/js/model.js';
 import { vytvorServer } from '../server/jadro.mjs';
 import { pametoveUloziste } from '../server/pamet.mjs';
+import { sqlUloziste } from '../server/uloziste.mjs';
 
 const P = 'Europe/Prague';
 const DEN = 86400e3;
@@ -485,30 +481,16 @@ sada('paměť', async () => ({
   uklid: () => {},
 }));
 
-sada('Netlify Blobs', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'seznamy-'));
-  const server = new BlobsServer({ directory, token: 'test' });
-  const { port } = await server.start();
-  let n = 0;
-  // Místní server Blobs mezi kontrolou ETagu a zápisem nezamyká, produkce ano.
-  // Zápisy proto jdou jeden po druhém, čtení zůstává souběžné.
-  let fronta = Promise.resolve();
-  const poRade = (url, init) => {
-    if (init?.method?.toLowerCase() !== 'put') return fetch(url, init);
-    const v = fronta.then(() => fetch(url, init));
-    fronta = v.catch(() => {});
-    return v;
-  };
-  const store = (name) => getStore({
-    fetch: poRade,
-    name: `${name}${n}`, siteID: 'test', token: 'test', consistency: 'strong',
-    edgeURL: `http://localhost:${port}`, uncachedEdgeURL: `http://localhost:${port}`,
-  });
-  return {
-    nove: async () => { n++; return { sdilene: store('sdilene'), push: store('push'), terminy: store('terminy') }; },
-    uklid: async () => { await server.stop(); await rm(directory, { recursive: true }); },
-  };
-});
+// Skutečné SQL úložiště z produkce nad SQLite, kterou má Node. Durable Object má
+// stejné příkazy, jen jiné rozhraní.
+sada('SQLite', async () => ({
+  nove: async () => {
+    const db = new DatabaseSync(':memory:');
+    const sql = { exec(prikaz, ...hodnoty) { const radky = db.prepare(prikaz).all(...hodnoty); return { toArray: () => radky }; } };
+    return { sdilene: sqlUloziste(sql, 'sdilene'), push: sqlUloziste(sql, 'push'), terminy: sqlUloziste(sql, 'terminy') };
+  },
+  uklid: () => {},
+}));
 
 test('kód se přečte z odkazu i s pomlčkami, zkrácený ne', () => {
   assert.equal(prectiKod('https://x.cz/#kod=ABCD1234EFGH'), 'ABCD1234EFGH');

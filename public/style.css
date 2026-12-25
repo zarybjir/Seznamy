@@ -146,5 +146,3 @@ dialog label input, dialog label select { font-weight: 400; font-size: 1.0625rem
 .tlumene { color: var(--tlumeny); }
 .chyba { color: var(--cervena); font-weight: 600; }
 .chyba:empty { display: none; }
-.stranka-klice { display: grid; gap: 1rem; padding-block: 1.5rem; }
-.stranka-klice .pole { margin-bottom: 1.25rem; }

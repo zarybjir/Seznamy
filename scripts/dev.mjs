@@ -1,4 +1,4 @@
-// Místní běh bez Netlify: statické soubory, API nad pamětí a tik každých 10 sekund.
+// Místní běh bez Cloudflare: statické soubory, API nad pamětí a tik každých 10 sekund.
 // Notifikace se jen vypisují. Data po ukončení zmizí.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -6,13 +6,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { vytvorServer } from '../server/jadro.mjs';
 import { pametoveUloziste } from '../server/pamet.mjs';
-
-const TYPY = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png',
-  '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain',
-};
-const toml = await readFile(new URL('../netlify.toml', import.meta.url), 'utf8');
-const CSP = toml.match(/Content-Security-Policy = "([^"]+)"/)[1];
+import { HLAVICKY, TYPY } from '../server/web.mjs';
 
 export async function spust({ port = 0, koren = fileURLToPath(new URL('../public', import.meta.url)), posli, ted = Date.now }) {
   const uloziste = { sdilene: pametoveUloziste(), push: pametoveUloziste(), terminy: pametoveUloziste() };
@@ -32,7 +26,7 @@ export async function spust({ port = 0, koren = fileURLToPath(new URL('../public
     const cesta = normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname));
     try {
       const obsah = await readFile(join(koren, cesta));
-      res.writeHead(200, { 'content-type': TYPY[extname(cesta)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'content-security-policy': CSP }).end(obsah);
+      res.writeHead(200, { ...HLAVICKY, 'content-type': TYPY[extname(cesta).slice(1)] ?? 'application/octet-stream' }).end(obsah);
     } catch { res.writeHead(404).end('Nenalezeno'); }
   });
   await new Promise((r) => server.listen(port, r));

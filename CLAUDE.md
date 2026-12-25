@@ -1,6 +1,8 @@
 # Příkazy
 - Místní běh: `npm run dev` (http://localhost:8888, data v paměti, notifikace se vypisují)
 - Testy jádra a API: `npm test`; jeden test: `node --test --test-name-pattern="souběžné" test/*.test.mjs`
+- Skutečné prostředí Cloudflare místně: `npx wrangler dev --test-scheduled`; plánovač se vyvolá přes `/cdn-cgi/handler/scheduled`
+- Nasazení: `npm run nasad`, pak `npm run over https://seznamy.zarybjir.workers.dev`
 - Průchod v prohlížeči: `npm run e2e` (potřebuje Playwright s plným Chromiem; `SNIMKY=složka` uloží snímky)
 
 # Pravidla
@@ -12,8 +14,9 @@
 # Na co pozor
 - `public/js/cas.js` a `model.js` používá telefon i server. Nesmí sahat na DOM ani na Node.
 - Sdílí se jen skupina: registrace telefonů jsou pod jejím kódem, seznamy a události na ni odkazují polem `skupina`.
-- `npm run build` nahradí verzi v `public/sw.js`. Spouští ho Netlify, místně ho nespouštěj.
+- `npm run build` zkopíruje `public/` do `dist/` s verzí v `sw.js` a přibalí ho k serveru. Spouští ho sám wrangler; `dist/` se neupravuje ani neukládá do gitu.
+- Statické soubory se nenahrávají přes `assets` ve wrangleru: v cloudovém sezení ten krok končí chybou 401.
 - Nový soubor v `public/`, který má fungovat offline, patří do `SOUBORY` v `sw.js`.
 - CSP zakazuje inline skripty, inline styly a cizí domény.
-- Každé produkční nasazení na Netlify stojí kredity a po jejich vyčerpání se projekty pozastaví. Nasazuj po celcích.
-- Místní server Netlify Blobs nezamyká podmíněné zápisy, proto je test řadí za sebe.
+- Durable Object `Data` drží data i VAPID klíče. Třídu nemaž ani nepřejmenovávej, `idFromName('seznamy')` neměň: začalo by prázdné úložiště.
+- Token pro Cloudflare je v prostředí jen jako síťový klíč; wrangler potřebuje zástupné `CLOUDFLARE_API_TOKEN` a skutečné `CLOUDFLARE_ACCOUNT_ID`.

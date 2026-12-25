@@ -4,7 +4,7 @@
 // Části na sobě nezávisí, každá má vlastní server a běží zároveň s ostatními.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,6 @@ if (SNIMKY) await mkdir(SNIMKY, { recursive: true });
 
 // Zkouší se sestavená podoba, tedy se skutečnou verzí v service workeru.
 const koren = await mkdtemp(join(tmpdir(), 'seznamy-web-'));
-await cp(fileURLToPath(new URL('../public', import.meta.url)), koren, { recursive: true });
 execFileSync('node', [fileURLToPath(new URL('../scripts/verze.mjs', import.meta.url)), koren]);
 
 // Zjednodušený bezhlavý režim má notifikace vždy zakázané, proto plné Chromium.
@@ -490,17 +489,13 @@ async function udalostiVTelefonu() {
     await f.ctx.close();
   });
 
-  await krok('odmítnuté svolení nevadí, stránka pro vytvoření klíčů dá platnou dvojici', async () => {
+  await krok('odmítnuté svolení nevadí', async () => {
     const c = await o.telefon('C');
     await c.ctx.clearPermissions();
     await c.p.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'denied' }));
     await c.p.reload();
     await c.p.click('[data-zalozka=upozorneni]');
     await cekejNa(async () => /zakázané/.test(await c.p.textContent('#banner')), true);
-    await c.p.goto(`${o.web.adresa}/klice.html`);
-    const { default: _, ...wp } = await import('web-push');
-    const [v, s] = [await c.p.inputValue('#VAPID_VEREJNY'), await c.p.inputValue('#VAPID_SOUKROMY')];
-    wp.setVapidDetails('https://example.test', v, s);
   });
   await o.web.zavri();
 }

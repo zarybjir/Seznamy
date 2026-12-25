@@ -1,4 +1,4 @@
-// Logika serveru bez vazby na Netlify. Úložiště i odesílání se předávají zvenku,
+// Logika serveru bez vazby na hosting. Úložiště i odesílání se předávají zvenku,
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
 import { dalsiTermin } from '../public/js/cas.js';
@@ -44,7 +44,7 @@ const ZNOVU_NEJDELE = 24 * 60 * MINUTA;
 const odstup = (pokus) => Math.min(2 ** pokus, 60) * MINUTA;
 
 /**
- * @param sdilene, push, terminy  úložiště s rozhraním Netlify Blobs
+ * @param sdilene, push, terminy  úložiště s rozhraním jako v uloziste.mjs
  * @param posli   async (registrace, {titul, text, url, tag}) → HTTP status push služby
  * @param verejnyKlic  veřejný VAPID klíč, nebo null
  */

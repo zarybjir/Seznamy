@@ -1,4 +1,4 @@
-// Úložiště v paměti se stejným rozhraním jako Netlify Blobs. Pro testy a místní běh.
+// Úložiště v paměti se stejným rozhraním jako uloziste.mjs. Pro testy a místní běh.
 export function pametoveUloziste() {
   const data = new Map();
   let verze = 0;

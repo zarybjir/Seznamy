@@ -8,18 +8,16 @@ připomínky s opakováním. Kuchapka zůstává nedotčená, tohle je samostatn
 
 ## Prostředí
 
-PWA přidaná na plochu, Netlify (statické soubory + Functions + Blobs), vlastní
-repozitář `zarybjir/Seznamy` a vlastní Netlify projekt.
+PWA přidaná na plochu, Cloudflare Workers (statické soubory, API a plánovač v jednom
+balíku, data v Durable Objectu se SQLite), vlastní repozitář `zarybjir/Seznamy`.
 
 Proč tohle: funguje stejně na iPhonu i na Pixelu, instaluje se bez App Store a bez
-poplatku Applu, a push notifikace fungují jen u appky přidané na plochu. Netlify
-Functions jsou jediný server, který už máme zdarma a bez správy.
+poplatku Applu, a push notifikace fungují jen u appky přidané na plochu. Cloudflare má
+zdarma server, úložiště i plánovač po minutě; limity jsou denní a obnovují se.
 
 Omezení, se kterými se počítá:
-- Netlify Functions nejdou nasadit přes drag & drop, projekt musí být napojený na GitHub.
-- Plánované funkce mají na free tarifu minimum jednou za hodinu. Pro upozornění na
-  minutu pingá `/api/tik` externí plánovač (cron-job.org, zdarma). Bez něj appka
-  funguje taky, jen časová upozornění chodí v celou hodinu.
+- Zdarma je 100 000 požadavků denně. Otevřená appka se ptá každých 15 sekund, takže dva
+  telefony mají velkou rezervu.
 - Push na iPhonu funguje až po přidání na plochu a po udělení svolení.
 
 ## Data
@@ -27,11 +25,11 @@ Omezení, se kterými se počítá:
 | co | kde | pozn. |
 |---|---|---|
 | nesdílené skupiny a jejich obsah | localStorage telefonu | klíče `seznamy_*` |
-| sdílené skupiny, jejich seznamy a upozornění | Netlify Blobs, store `sdilene` | klíčem je kód; každý záznam má vlastní, uživatel vidí jen kód skupiny |
-| kopie nesdílených upozornění | Netlify Blobs, store `sdilene` | jen při zapnutých notifikacích, pod vlastním kódem, který zná jen daný telefon; po splnění se maže |
-| rejstřík termínů | Netlify Blobs, store `terminy` | klíčem je čas a kód; tik díky němu nečte všechny záznamy |
-| registrace telefonů pro push | Netlify Blobs, store `push` | klíčem je kód skupiny |
-| VAPID klíče | proměnné prostředí na Netlify | nikdy v repozitáři |
+| sdílené skupiny, jejich seznamy a upozornění | Durable Object, tabulka `sdilene` | klíčem je kód; každý záznam má vlastní, uživatel vidí jen kód skupiny |
+| kopie nesdílených upozornění | Durable Object, tabulka `sdilene` | jen při zapnutých notifikacích, pod vlastním kódem, který zná jen daný telefon; po splnění se maže |
+| rejstřík termínů | Durable Object, tabulka `terminy` | klíčem je čas a kód; tik díky němu nečte všechny záznamy |
+| registrace telefonů pro push | Durable Object, tabulka `push` | klíčem je kód skupiny |
+| VAPID klíče | Durable Object, tabulka `vapid` | server si je vytvoří sám; nikdy v repozitáři |
 
 Tvary:
 
@@ -156,6 +154,12 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   potřeba to omezit.
 - 2026-12-25: Odškrtnutá položka se neskrývá, jen se škrtne; maže ji Vyprázdnit seznam.
   Důvod: zadání.
+
+- 2026-12-25: Přesun z Netlify na Cloudflare. Důvod: na Netlify došly měsíční kredity
+  a projekt se pozastavil. Plánovač je součástí hostingu, cron-job.org už není potřeba.
+- 2026-12-25: Všechna data drží jeden Durable Object. Pro dva lidi stačí a zápisy v něm
+  jdou po sobě, takže se souběžné změny nepřepíšou.
+- 2026-12-25: Data z původní adresy se nepřenášejí automaticky, telefon je má vázaná na ni.
 
 ## Později
 

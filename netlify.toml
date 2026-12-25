@@ -1,22 +1,4 @@
+# Aplikace běží na Cloudflare (wrangler.json). Původní projekt na Netlify zůstává,
+# dokud se z něj neopíšou seznamy; nové verze se na něm nesestavují.
 [build]
-  command = "npm run build"
-  publish = "public"
-  functions = "netlify/functions"
-
-[build.environment]
-  NODE_VERSION = "22"
-
-[functions]
-  node_bundler = "esbuild"
-
-[[headers]]
-  for = "/*"
-  [headers.values]
-    Content-Security-Policy = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    Referrer-Policy = "no-referrer"
-    X-Content-Type-Options = "nosniff"
-
-[[headers]]
-  for = "/sw.js"
-  [headers.values]
-    Cache-Control = "no-cache"
+  ignore = "exit 0"
