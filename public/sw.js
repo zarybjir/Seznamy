@@ -2,7 +2,7 @@
 const VERZE = 'vyvoj';
 const SOUBORY = [
   '/', '/style.css', '/manifest.webmanifest',
-  '/js/app.js', '/js/api.js', '/js/cas.js', '/js/data.js', '/js/model.js', '/js/push.js', '/js/dom.js',
+  '/js/app.js', '/js/api.js', '/js/cas.js', '/js/data.js', '/js/model.js', '/js/napoveda.js', '/js/push.js', '/js/dom.js',
   '/js/sekce.js', '/js/vstup.js',
   '/fonts/atkinson-latin.woff2', '/fonts/atkinson-latin-ext.woff2', '/ikony/192.png',
 ];

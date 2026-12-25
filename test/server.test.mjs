@@ -83,7 +83,7 @@ function sada(nazev, pripravUloziste) {
         [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: '  ', polozky: [] } }],
         [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x'.repeat(101), polozky: [] } }],
         [400, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x', polozky: Array.from({ length: 501 }, (_, i) => polozka(i)) } }],
-        [413, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x'.repeat(200_001), polozky: [] } }],
+        [413, 'POST', 'sdilene', { typ: 'seznam', data: { nazev: 'x'.repeat(400_001), polozky: [] } }],
         [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { nazev: '' }) }],
         [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { mnozstvi: -1 }) }],
         [400, 'POST', `sdilene/${kod}`, { op: 'pridat', polozka: polozka(2, { mnozstvi: '2' }) }],

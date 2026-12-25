@@ -23,7 +23,7 @@ const PRAVIDLA = [
   ['Ovoce a zelenina', 'cibul, česnek, česneku, zázvor, mrkv, mrkev, celer, rajčat, rajče, rajčet, zelí, okurk, okurek, citron, limet, papri, brambor, křen, koriandr, petržel, bylink, bazalk, salát, avokád, jablk, jablek, jablka, banán, houb, žampion, hrušk, pomeranč, mandarin, jahod, malin, borůvk, cuket, brokolic, květák, pórek, ředkv, kedlub, špenát, dýně'],
 ];
 
-const holy = (t) => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+export const holy = (t) => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 const pravidla = PRAVIDLA.map(([sekce, klice]) => [sekce, klice.split(/,\s?/).map((k) => ` ${holy(k)}`)]);
 
 export function sekceProPolozku(nazev) {

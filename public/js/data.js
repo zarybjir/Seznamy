@@ -1,7 +1,7 @@
 // Data v telefonu, sdílené změny a synchronizace upozornění se serverem.
 import { dalsiTermin } from './cas.js';
 import { volej } from './api.js';
-import { Chyba, LIMITY, novyKod, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
+import { BARVY, Chyba, LIMITY, novyKod, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
 
 const cti = (k, vychozi) => {
   try { return JSON.parse(localStorage.getItem(`seznamy_${k}`)) ?? vychozi; } catch { return vychozi; }
@@ -34,7 +34,16 @@ function nactiVse() {
   stav.uklid = cti('uklid', []);
   // Změny sdílených záznamů, které server ještě nepotvrdil: { uid, kod, typ, id, op }.
   stav.cekajici = cti('cekajici', []);
+  // Dřív přidané položky pro našeptávání: { seznam, nazev, mnozstvi, jednotka, pocet, naposled }.
+  stav.historie = cti('historie', []);
   vnorDoSkupin();
+  for (const g of stav.skupiny) g.barva ??= volnaBarva();
+}
+
+// Barva, kterou zatím nemá žádná skupina, nebo ta nejméně použitá.
+export function volnaBarva() {
+  const pouzito = BARVY.map((_, i) => stav.skupiny.filter((g) => g.barva === i).length);
+  return pouzito.indexOf(Math.min(...pouzito));
 }
 
 const novaSkupina = (v) => ({ id: noveId(), sdilenyKod: null, telefony: [], potiz: null, zmeneno: 0, ...v });
@@ -71,7 +80,7 @@ export const priChybe = (f) => { nahlas = f; };
 
 export function uloz() {
   try {
-    for (const k of ['skupiny', 'seznamy', 'upozorneni', 'nastaveni', 'uklid', 'cekajici']) zapis(k, stav[k]);
+    for (const k of ['skupiny', 'seznamy', 'upozorneni', 'nastaveni', 'uklid', 'cekajici', 'historie']) zapis(k, stav[k]);
   } catch {
     throw new Chyba('Do paměti telefonu se nepodařilo zapsat.');
   }
@@ -219,24 +228,38 @@ function prijmiSkupinu(g, { data, telefony, obsah }) {
 export async function obnov(id) {
   const kod = najdi('skupina', id)?.sdilenyKod;
   if (!kod) return;
+  let bezBarvy = false;
   await poRade(kod, async () => {
     try {
       const odpoved = await volej('GET', `sdilene/${kod}`);
       const g = najdi('skupina', id);
       if (g) prijmiSkupinu(g, odpoved);
+      bezBarvy = odpoved.data.barva === undefined;
     } catch (e) { oznacPotiz('skupina', id, e); }
   });
   uloz();
+  // Skupina z doby před barvami: barva se uloží na server, aby ji měly všechny telefony stejnou.
+  const g = bezBarvy && najdi('skupina', id);
+  if (g) zmen('skupina', id, { op: 'barva', barva: g.barva, jenNova: true }).catch((e) => console.warn(e.message));
 }
 export const obnovVse = () => Promise.all(stav.skupiny.map((g) => obnov(g.id)));
 
 // --- vznik a zánik ---
-export function pridejSkupinu(nazev) {
-  const g = novaSkupina(overSkupinu({ nazev }, Date.now()));
+export function pridejSkupinu(nazev, barva = volnaBarva()) {
+  const g = novaSkupina(overSkupinu({ nazev, barva }, Date.now()));
   delete g.cleni;
   stav.skupiny.push(g);
   uloz();
   return g.id;
+}
+
+// Smazání položky (smer -1) použití odečte, takže se překlep nenabízí.
+export function zapamatuj(seznam, { nazev, mnozstvi, jednotka }, smer = 1) {
+  const z = stav.historie.find((x) => x.seznam === seznam && x.nazev === nazev);
+  if (z) Object.assign(z, { pocet: z.pocet + smer, ...(smer > 0 && { mnozstvi, jednotka, naposled: Date.now() }) });
+  else if (smer > 0) stav.historie.push({ seznam, nazev, mnozstvi, jednotka, pocet: 1, naposled: Date.now() });
+  stav.historie = stav.historie.filter((x) => x.pocet > 0).sort((a, b) => b.naposled - a.naposled).slice(0, 400);
+  uloz();
 }
 
 export function vyberSeznam(id) {
@@ -388,13 +411,15 @@ export async function sdilejSkupinu(id) {
     let g = najdi('skupina', id);
     if (!g || g.sdilenyKod) return;
     overMisto(id, 0);
-    const { nazev } = g;
-    const { kod, data } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev } });
+    const { nazev, barva } = g;
+    const { kod, data } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev, barva } });
     g = najdi('skupina', id);
     if (!g) return; // mezitím smazáno
-    const prejmenovano = g.nazev !== nazev && { uid: noveId(), kod, typ: 'skupina', id, op: { op: 'prejmenovat', nazev: g.nazev }, trvala: true };
-    Object.assign(g, { nazev, sdilenyKod: kod, zmeneno: data.zmeneno, nacteno: Date.now() });
-    if (prejmenovano) stav.cekajici.push(prejmenovano);
+    const mezitim = [
+      g.nazev !== nazev && { op: 'prejmenovat', nazev: g.nazev }, g.barva !== barva && { op: 'barva', barva: g.barva },
+    ].filter(Boolean).map((op) => ({ uid: noveId(), kod, typ: 'skupina', id, op, trvala: true }));
+    Object.assign(g, { nazev, barva, sdilenyKod: kod, zmeneno: data.zmeneno, nacteno: Date.now() });
+    stav.cekajici.push(...mezitim);
     for (const { typ, z } of clenove(id)) if (typ === 'upozorneni') oznacProbehlou(z);
     uloz();
   });
@@ -411,7 +436,7 @@ const pripojSkupinu = (kod, jenCekajici = false) => poRade(kod, async () => {
   const nove = !g && !cekaly.length;
   if (nove && jenCekajici) return false;
   if (!g) {
-    g = cekaly.shift() ?? novaSkupina({ nazev: odpoved.data.nazev });
+    g = cekaly.shift() ?? novaSkupina({ nazev: odpoved.data.nazev, barva: volnaBarva() });
     Object.assign(g, { sdilenyKod: kod, prevest: null, zmeneno: 0 });
   }
   if (nove) {

@@ -53,7 +53,7 @@ async function telefon(web, jmeno, dalsi = {}) {
   await p.goto(web.adresa);
   return { ctx, p };
 }
-const snimek = (p, n) => SNIMKY && p.screenshot({ path: join(SNIMKY, `${n}.png`) });
+const snimek = async (p, n) => SNIMKY && await p.waitForTimeout(250).then(() => p.screenshot({ path: join(SNIMKY, `${n}.png`) }));
 const cekejNa = async (f, ocekavano, co) => {
   let v;
   for (let i = 0; i < 80; i++) { v = await f(); if (JSON.stringify(v) === JSON.stringify(ocekavano)) return; await new Promise((r) => setTimeout(r, 100)); }
@@ -122,6 +122,8 @@ async function skupinyASdileni() {
 
   await krok('nová skupina, seznam a položky s množstvím', async () => {
     await snimek(a.p, '01-prazdno');
+    assert.match(await a.p.innerText('#seznam-uvod'), /Skupina se sdílí jako celek/);
+    assert.equal(await a.p.locator('#seznam-uvod > svg use').count(), 1);
     await novaSkupina(a.p, 'Domácnost');
     await cekejNa(() => skupiny(a.p), ['Domácnost']);
     await snimek(a.p, '02-prazdna-skupina');
@@ -353,6 +355,125 @@ async function skupinyASdileni() {
     await snimek(a.p, '13-tmavy');
   });
   await web.zavri();
+}
+
+// Barvy skupin, našeptávání, opakované položky, poznámky a rychlé volby času.
+async function barvyAVylepseni() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  const barvy = (p) => p.locator('#skupiny [data-barva]').evaluateAll((x) => x.map((e) => Number(e.dataset.barva)));
+  const navrhy = (p) => p.locator('#navrhy button').evaluateAll((x) => x.map((e) => [...e.children].map((d) => d.textContent).join(' ')));
+  const pocty = (p) => p.locator('#skupiny small').allTextContents();
+
+  await krok('skupiny mají různé barvy, volba se projeví ostatním a obarví obrazovku', async () => {
+    for (const n of ['Domácnost', 'Chata', 'Práce']) await novaSkupina(a.p, n);
+    await cekejNa(() => barvy(a.p), [0, 1, 2]);
+    const pozadi = await a.p.locator('#skupiny [data-barva]').evaluateAll((x) => x.map((e) => getComputedStyle(e).backgroundColor));
+    assert.equal(new Set(pozadi).size, 3);
+    await skupina(a.p, 'Domácnost').click();
+    await novySeznam(a.p, 'Nákup');
+    const kod = await sdilejSkupinu(a.p);
+    await zavri(a.p);
+    await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => barvy(b.p), [0]);
+    await a.p.click('#b-skupina');
+    await a.p.check('dialog [name=barva][value="5"]');
+    await snimek(a.p, '20-barva');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => barvy(a.p), [5, 1, 2]);
+    await cekejNa(async () => { await probud(b.p); return barvy(b.p); }, [5]);
+    assert.equal(await b.p.evaluate(() => document.body.dataset.barva), '5');
+    await cekejNa(() => b.p.evaluate(() => getComputedStyle(document.querySelector('#f-pridat button')).backgroundColor), 'rgb(173, 36, 104)');
+  });
+
+  await krok('sdílené skupině z doby před barvami dá barvu první telefon, ostatní ji převezmou', async () => {
+    const r = await fetch(`${o.web.adresa}/api/sdilene`, { method: 'POST', body: JSON.stringify({ typ: 'skupina', data: { nazev: 'Dřívější' } }) });
+    const { kod } = await r.json();
+    await a.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(async () => { await probud(a.p); return o.naServeru('skupina').find((g) => g.nazev === 'Dřívější').barva; }, 0);
+    await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => barvy(b.p), [5, 0]);
+    await skupina(a.p, 'Domácnost').click(); await skupina(b.p, 'Domácnost').click();
+  });
+
+  await krok('stejná položka se neopakuje: množství se sečte, škrtnutá se nahradí', async () => {
+    await zapniNotifikace(b.p);
+    await pridej(a.p, 'Mléko', '1', 'l');
+    await pridej(a.p, 'mleko', '2', 'l');
+    await cekejNa(() => a.p.locator('#polozky .mnozstvi').allTextContents(), ['3 l']);
+    await a.p.click('#hlaska button');
+    await cekejNa(() => a.p.locator('#polozky .mnozstvi').allTextContents(), ['1 l']);
+    await pridej(a.p, 'Mléko');
+    await cekejNa(() => a.p.textContent('#hlaska span'), 'Na seznamu už je: Mléko 1 l');
+    await radek(a.p, 'Mléko').locator('button').click();
+    await a.p.fill('dialog [name=poznamka]', 'bez laktózy');
+    await tlacitko(a.p, 'Zvýšit množství').click();
+    await snimek(a.p, '21-polozka');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => a.p.locator('#polozky li small').allTextContents(), ['bez laktózy']);
+    await cekejNa(() => a.p.locator('#polozky .mnozstvi').allTextContents(), ['2 l']);
+    await radek(a.p, 'Mléko').locator('label').click();
+    await cekejNa(() => skrtnute(a.p), ['Mléko']);
+    assert.deepEqual(await pocty(a.p), ['hotovo', 'prázdná', 'prázdná', 'prázdná']);
+    o.zpravy.length = 0;
+    await pridej(a.p, 'Mléko');
+    await cekejNa(async () => [await nazvy(a.p), await skrtnute(a.p)], [['Mléko'], []]);
+    assert.deepEqual(await a.p.locator('#polozky li small').allTextContents(), ['bez laktózy'], 'poznámka zůstane');
+    await cekejNa(async () => o.zpravy.length, 1, 'znovu přidaná položka se oznámí');
+    await cekejNa(async () => o.naServeru('seznam')[0].polozky.length, 1);
+  });
+
+  await krok('návrhy: časté položky, našeptávání při psaní, překlep se nenabízí', async () => {
+    await pridej(a.p, 'Rohlíky', '10'); await pridej(a.p, 'Mlékoo');
+    await cekejNa(async () => (await nazvy(a.p)).length, 3);
+    await radek(a.p, 'Mlékoo').locator('button').click();
+    await a.p.click('dialog .nebezpecne');
+    await radek(a.p, 'Rohlíky').locator('label').click();
+    await cekejNa(() => skrtnute(a.p), ['Rohlíky']);
+    await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => navrhy(a.p), ['Rohlíky 10']);
+    await a.p.click('#navrhy button');
+    await cekejNa(async () => (await nazvy(a.p)).sort(), ['Mléko', 'Rohlíky']);
+    await cekejNa(() => a.p.isVisible('#navrhy'), false);
+    await a.p.type('#f-pridat [name=nazev]', '2 kg bra');
+    await cekejNa(() => navrhy(a.p), ['Brambory 2 kg']);
+    await a.p.fill('#f-pridat [name=nazev]', 'sy');
+    await cekejNa(() => navrhy(a.p), ['Sýr']);
+    await a.p.fill('#f-pridat [name=nazev]', 'ma');
+    await snimek(a.p, '22-navrhy');
+    await a.p.fill('#f-pridat [name=nazev]', '2 kg bra');
+    await a.p.click('#navrhy button');
+    await cekejNa(async () => (await nazvy(a.p)).sort(), ['Brambory', 'Mléko', 'Rohlíky']);
+    assert.equal(await a.p.inputValue('#f-pridat [name=nazev]'), '');
+  });
+
+  await krok('rychlé volby času, událost v barvě své skupiny', async () => {
+    await a.p.click('[data-zalozka=upozorneni]');
+    await a.p.click('#b-nove-upozorneni');
+    await a.p.fill('dialog [name=nazev]', 'Zubař');
+    await tlacitko(a.p, 'Zítra ráno').click();
+    assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 8:00.');
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Práce' });
+    await snimek(a.p, '23-nova-udalost');
+    await a.p.click('dialog [type=submit]');
+    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Domácnost (sdílená)');
+    await cekejNa(() => a.p.locator('#upozorneni li').evaluateAll((x) => x.map((e) => e.dataset.barva)), ['2', '5']);
+    assert.deepEqual(await pocty(a.p), ['2 události', '1 událost', 'bez událostí', '1 událost', 'bez událostí']);
+    await a.p.locator('#upozorneni li').filter({ hasText: 'Popelnice' }).locator('button').click();
+    assert.equal(await a.p.locator('dialog .rychle').count(), 0, 'u opakované by posunuly celé opakování');
+    await zavri(a.p);
+    await a.p.evaluate(() => { document.getElementById('hlaska').hidden = true; });
+    await snimek(a.p, '24-udalosti');
+    await a.p.emulateMedia({ colorScheme: 'dark' });
+    await snimek(a.p, '25-udalosti-tmave');
+    await a.p.setViewportSize({ width: 320, height: 640 });
+    await a.p.click('[data-zalozka=seznamy]');
+    assert.ok(await a.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await a.p.click('#b-skupina');
+    assert.ok(await a.p.evaluate(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth; }), 'barvy se vejdou');
+    await snimek(a.p, '26-uzky-tmavy');
+  });
+  await o.web.zavri();
 }
 
 async function prevodStarychDat() {
@@ -694,7 +815,7 @@ async function soubehy() {
   await o.web.zavri();
 }
 
-const vysledky = await Promise.allSettled([skupinyASdileni(), prevodStarychDat(), udalostiVTelefonu(), soubehy()]);
+const vysledky = await Promise.allSettled([skupinyASdileni(), barvyAVylepseni(), prevodStarychDat(), udalostiVTelefonu(), soubehy()]);
 await prohlizec.close();
 await rm(koren, { recursive: true });
 for (const v of vysledky) if (v.status === 'rejected') console.error('CHYBA', v.reason);

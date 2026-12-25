@@ -3,13 +3,15 @@
 import { dalsiTermin, platnePasmo, rozeberOpakovani } from './cas.js';
 
 export const LIMITY = {
-  nazev: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 200_000,
+  nazev: 100, poznamka: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
 };
 export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
 export const OPAKOVANI = {
   none: 'Bez opakování', denne: 'Denně', '1t:12345': 'V pracovní dny', tydne: 'Týdně',
   '2t': 'Každé 2 týdny', mesicne: 'Měsíčně', '1r': 'Ročně',
 };
+// Barvy skupin; ukládá se pořadí, odstíny pro světlý a tmavý režim jsou ve style.css.
+export const BARVY = ['Modrá', 'Zelená', 'Fialová', 'Oranžová', 'Tyrkysová', 'Růžová', 'Okrová', 'Šedá'];
 export const DNY = ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'];
 export const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
@@ -55,6 +57,11 @@ function mnozstvi(v) {
   return Math.round(v * 1000) / 1000;
 }
 
+function barva(v) {
+  if (!Number.isInteger(v) || v < 0 || v >= BARVY.length) throw new Chyba('Neplatná barva.');
+  return v;
+}
+
 function logicka(v) {
   if (typeof v !== 'boolean') throw new Chyba('Neplatný stav.');
   return v;
@@ -67,6 +74,7 @@ export function polozka(v) {
     nazev: text(v.nazev, LIMITY.nazev, 'Název'),
     mnozstvi: mnozstvi(v.mnozstvi),
     jednotka: v.jednotka ? text(v.jednotka, LIMITY.jednotka, 'Jednotka') : '',
+    poznamka: v.poznamka ? text(v.poznamka, LIMITY.poznamka, 'Poznámka') : '',
     splneno: v.splneno === true,
   };
 }
@@ -80,11 +88,13 @@ export function seznam(v, ted) {
   return { typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, zmeneno: ted };
 }
 
-// Skupina drží jen název a odkazy na své seznamy a události. Ty zůstávají
+// Skupina drží jen název, barvu a odkazy na své seznamy a události. Ty zůstávají
 // samostatnými záznamy, takže se dají měnit souběžně.
 export function skupina(v, ted) {
   if (!jeObjekt(v)) throw new Chyba('Neplatná skupina.');
-  return { nazev: text(v.nazev, LIMITY.nazev, 'Název'), cleni: [], zmeneno: ted };
+  return {
+    nazev: text(v.nazev, LIMITY.nazev, 'Název'), ...(v.barva !== undefined && { barva: barva(v.barva) }), cleni: [], zmeneno: ted,
+  };
 }
 
 function casovaCast({ zacatek, opakovani, pasmo }) {
@@ -130,7 +140,7 @@ const OPERACE_SEZNAM = {
   },
   upravit(s, op) {
     const p = najdi(s, op.key);
-    Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka }));
+    Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka, poznamka: op.poznamka ?? p.poznamka }));
   },
   splnit(s, op) { najdi(s, op.key).splneno = logicka(op.splneno); },
   smazat(s, op) { s.polozky = s.polozky.filter((x) => x.key !== op.key); },
@@ -153,6 +163,11 @@ const OPERACE_SEZNAM = {
 
 const OPERACE_SKUPINA = {
   prejmenovat(s, op) { s.nazev = text(op.nazev, LIMITY.nazev, 'Název'); },
+  // `jenNova` doplní barvu skupině, která vznikla dřív než barvy; už zvolenou nepřepíše.
+  barva(s, op) {
+    const b = barva(op.barva);
+    if (!op.jenNova || s.barva === undefined) s.barva = b;
+  },
 };
 
 function nastavSplneno(u, splneno, ted) {

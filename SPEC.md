@@ -34,15 +34,18 @@ Omezení, se kterými se počítá:
 Tvary:
 
 ```
-Skupina   { id, nazev, sdilenyKod|null, telefony, aktivni, zmeneno }
+Skupina   { id, nazev, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
 Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
-Polozka   { key, nazev, mnozstvi|null, jednotka, splneno }
+Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
             sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
 ```
 
-Na serveru má skupina `{ nazev, cleni: [{ kod, typ }], zmeneno }` a její seznamy
+`historie` (jen v telefonu) drží dřív přidané položky pro našeptávání:
+`{ seznam, nazev, mnozstvi, jednotka, pocet, naposled }`, nejvýš 400.
+
+Na serveru má skupina `{ nazev, barva, cleni: [{ kod, typ }], zmeneno }` a její seznamy
 a upozornění nesou pole `skupina` s jejím kódem. `sdilenyKod` seznamu a upozornění je
 jejich vlastní kód na serveru. `odesilani` je kód a obsah záznamu, který do sdílené
 skupiny teprve odchází, `prevest` je kód z doby před skupinami, který na převod čeká.
@@ -59,11 +62,20 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Dvě záložky: **Seznamy** a **Události** (v kódu a v API zůstává název `upozorneni`).
 - **Skupiny**: pojmenované, každá má vlastní seznamy a události. Sdílí se vždy celá
   skupina a co v ní vznikne, mají hned všichni. Na Událostech jde zobrazit vše, nebo jednu skupinu.
+- Každá skupina má vlastní barvu z osmi. Nová dostane první volnou, změnit jde v možnostech
+  skupiny a u sdílené platí pro všechny. Vybraná skupina obarví celou obrazovku.
 - Seznam i událost jde přesunout do jiné skupiny. Smazání ve sdílené skupině platí pro
   všechny, opuštění skupiny jen pro daný telefon.
 - Seznamy: víc seznamů vedle sebe, v seznamu položky s množstvím a jednotkou.
 - Položky se samy řadí do regálů v pořadí z Kuchapky.
 - Přidává se jedním polem, množství se přečte z textu („2 l mléko“).
+- Pod polem jsou návrhy: bez textu položky, které se v seznamu opakují a teď na něm nejsou,
+  při psaní i běžné zboží. Návrh přidá přesně to, co je na něm napsané.
+- Stejný název se neopakuje: množství se stejnou jednotkou se sečte, škrtnutá položka se nahradí novou.
+- Položka může mít poznámku, např. „bez laktózy“.
+- U seznamu je vidět, kolik je hotovo, a u skupiny, kolik zbývá.
+- Událost jde rychle nastavit na Za hodinu, Dnes večer, Zítra ráno nebo Za týden; tím se
+  i odkládá jednorázová událost, jejíž čas už nastal.
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
   škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
@@ -161,11 +173,15 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   jdou po sobě, takže se souběžné změny nepřepíšou.
 - 2026-12-25: Data z původní adresy se nepřenášejí automaticky, telefon je má vázaná na ni.
 
+- 2026-12-25: Barva na obrazovce znamená jen skupinu, regály proto barevné značky nemají.
+  Barvu skupině z dřívější doby doplní první telefon, ostatní ji převezmou.
+- 2026-12-25: Návrhy, hlídání duplicit, poznámky a rychlé volby času jsou převzaté z podobných
+  aplikací (Listonic, AnyList, OurGroceries, Bring!). Navýšení množství se neoznamuje, je to
+  úprava, ne přidání. Historie zůstává v telefonu a na server se neposílá.
+
 ## Později
 
 - Ruční přeřazení položky do jiného regálu a vlastní pořadí regálů.
-- Nabídka často kupovaných položek.
-
 - Změny položek sdíleného seznamu bez připojení (teď se odmítnou s hláškou).
 - Widget na plochu iPhonu nad sdíleným seznamem.
 - Tlačítko v Kuchapce, které pošle označené suroviny do seznamu.
