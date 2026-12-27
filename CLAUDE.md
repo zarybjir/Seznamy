@@ -14,6 +14,7 @@
 # Na co pozor
 - `public/js/cas.js` a `model.js` používá telefon i server. Nesmí sahat na DOM ani na Node.
 - Sdílí se jen skupina: registrace telefonů jsou pod jejím kódem, seznamy a události na ni odkazují polem `skupina`.
+- Skupina patří buď seznamům, nebo událostem (`druh`). Sdílená bez druhu je z dřívější verze a čeká na `/api/rozdelit`.
 - `npm run build` zkopíruje `public/` do `dist/` s verzí v `sw.js` a přibalí ho k serveru. Spouští ho sám wrangler; `dist/` se neupravuje ani neukládá do gitu.
 - Statické soubory se nenahrávají přes `assets` ve wrangleru: v cloudovém sezení ten krok končí chybou 401.
 - Nový soubor v `public/`, který má fungovat offline, patří do `SOUBORY` v `sw.js`.

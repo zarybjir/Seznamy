@@ -99,6 +99,17 @@ async function sdilejSkupinu(p) {
   await tlacitko(p, 'Vytvořit kód').click();
   return (await p.textContent('.kod')).replace(/-/g, '');
 }
+// Založí na telefonu A sdílenou skupinu událostí a druhý ji otevře z notifikace.
+async function sdilenaSkupinaUdalosti(o, a, b, nazev) {
+  o.zpravy.length = 0;
+  await novaSkupina(a, nazev, 'Vytvořit a sdílet');
+  await a.getByRole('button', { name: /Poslat do telefonu/ }).click();
+  await cekejNa(async () => o.zpravy.length, 1);
+  await zavri(a);
+  await klepniNaNotifikaci(b, o.zpravy[0].url);
+  await cekejNa(async () => (await skupiny(b)).includes(nazev), true);
+  o.zpravy.length = 0;
+}
 async function zapniNotifikace(p) {
   await p.getByRole('button', { name: 'Zapnout notifikace' }).click();
   await cekejNa(() => p.locator('#banner .banner').count(), 0);
@@ -218,23 +229,29 @@ async function skupinyASdileni() {
   await krok('událost ve sdílené skupině upozorní oba telefony, v nesdílené jen jeden', async () => {
     await novaSkupina(a.p, 'Práce');
     await a.p.click('[data-zalozka=upozorneni]');
-    zpravy.length = 0;
+    assert.deepEqual(await skupiny(a.p), ['Vše'], 'skupiny seznamů se událostí netýkají');
+    await novaSkupina(a.p, 'Kancelář');
+    await sdilenaSkupinaUdalosti(o, a.p, b.p, 'Rodina');
+    await sdilenaSkupinaUdalosti(o, a.p, b.p, 'Výlety');
+    assert.deepEqual([await skupiny(a.p), await skupiny(b.p)], [['Vše', 'Kancelář', 'Rodina', 'Výlety'], ['Vše', 'Rodina', 'Výlety']]);
+    await skupina(a.p, 'Vše').click();
     await a.p.click('#b-nove-upozorneni');
-    assert.equal(await a.p.locator('dialog [name=skupina] option:checked').textContent(), 'Práce', 'výchozí je nesdílená');
+    assert.equal(await a.p.locator('dialog [name=skupina] option:checked').textContent(), 'Kancelář', 'výchozí je nesdílená');
+    assert.deepEqual(await a.p.locator('dialog [name=skupina] option').allTextContents(), ['Kancelář', 'Rodina (sdílená)', 'Výlety (sdílená)']);
     await zavri(a.p);
     await novaUdalost(a.p, 'Porada', zitra, '08:00', 'none');
-    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Domácnost (sdílená)');
-    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['8:00 · Práce', '18:30 · týdně · Domácnost']);
+    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Rodina (sdílená)');
+    await cekejNa(() => a.p.locator('#upozorneni small').allTextContents(), ['8:00 · Kancelář', '18:30 · týdně · Rodina']);
     await cekejNa(async () => zpravy.map((z) => [z.kam, z.text]), [['B', 'Nová událost: Popelnice (Počítač)']]);
     await snimek(a.p, '05-udalosti');
-    await b.p.click('[data-zalozka=upozorneni]');
+    await skupina(b.p, 'Vše').click();
     await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, ['Popelnice']);
     zpravy.length = 0;
     o.posunHodin = 86400e3 * 1.99;
     await web.tik(); await web.tik();
     o.posunHodin = 0;
     assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]).sort(), [['A', 'Popelnice'], ['A', 'Porada'], ['B', 'Popelnice']]);
-    await skupina(a.p, 'Práce').click();
+    await skupina(a.p, 'Kancelář').click();
     await cekejNa(() => udalosti(a.p), ['Porada']);
     await skupina(a.p, 'Vše').click();
     await cekejNa(async () => (await udalosti(a.p)).length, 2);
@@ -242,21 +259,21 @@ async function skupinyASdileni() {
 
   await krok('přesun události do sdílené skupiny a její smazání platí pro všechny', async () => {
     await a.p.locator('#upozorneni li').filter({ hasText: 'Popelnice' }).locator('button').click();
-    await a.p.selectOption('dialog [name=skupina]', { label: 'Chata (sdílená)' });
-    assert.match(await a.p.locator('dialog .tlumene').textContent(), /Domácnost/);
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Výlety (sdílená)' });
+    assert.match(await a.p.locator('dialog .tlumene').textContent(), /Rodina/);
     await snimek(a.p, '06-udalost');
     await a.p.click('dialog [type=submit]');
-    await skupina(b.p, 'Chata').click();
+    await skupina(b.p, 'Výlety').click();
     await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, ['Popelnice']);
-    await skupina(b.p, 'Domácnost').click();
+    await skupina(b.p, 'Rodina').click();
     await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, []);
     assert.equal(o.naServeru('upozorneni').filter((u) => u.nazev === 'Popelnice').length, 1);
-    await skupina(a.p, 'Chata').click();
+    await skupina(a.p, 'Výlety').click();
     await a.p.click('#upozorneni li > button');
     await tlacitko(a.p, 'Smazat událost').click();
     assert.match(await a.p.locator('dialog').last().textContent(), /zmizí všem/);
     await tlacitko(a.p, 'Smazat').click();
-    await skupina(b.p, 'Chata').click();
+    await skupina(b.p, 'Výlety').click();
     await cekejNa(async () => { await probud(b.p); return udalosti(b.p); }, []);
     await cekejNa(async () => o.naServeru('upozorneni').map((u) => u.nazev), ['Porada']);
   });
@@ -449,16 +466,19 @@ async function barvyAVylepseni() {
 
   await krok('rychlé volby času, událost v barvě své skupiny', async () => {
     await a.p.click('[data-zalozka=upozorneni]');
+    await novaSkupina(a.p, 'Kancelář');
+    await sdilenaSkupinaUdalosti(o, a.p, b.p, 'Rodina');
+    await skupina(a.p, 'Vše').click();
     await a.p.click('#b-nove-upozorneni');
     await a.p.fill('dialog [name=nazev]', 'Zubař');
     await tlacitko(a.p, 'Zítra ráno').click();
     assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 8:00.');
-    await a.p.selectOption('dialog [name=skupina]', { label: 'Práce' });
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Kancelář' });
     await snimek(a.p, '23-nova-udalost');
     await a.p.click('dialog [type=submit]');
-    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Domácnost (sdílená)');
-    await cekejNa(() => a.p.locator('#upozorneni li').evaluateAll((x) => x.map((e) => e.dataset.barva)), ['2', '5']);
-    assert.deepEqual(await pocty(a.p), ['2 události', '1 událost', 'bez událostí', '1 událost', 'bez událostí']);
+    await novaUdalost(a.p, 'Popelnice', zitra, '18:30', 'tydne', 'Rodina (sdílená)');
+    await cekejNa(() => a.p.locator('#upozorneni li').evaluateAll((x) => x.map((e) => e.dataset.barva)), ['0', '1']);
+    assert.deepEqual(await pocty(a.p), ['2 události', '1 událost', '1 událost']);
     await a.p.locator('#upozorneni li').filter({ hasText: 'Popelnice' }).locator('button').click();
     assert.equal(await a.p.locator('dialog .rychle').count(), 0, 'u opakované by posunuly celé opakování');
     await zavri(a.p);
@@ -476,21 +496,24 @@ async function barvyAVylepseni() {
 
   await krok('v telefonu jen se sdílenou skupinou je nová událost výchozí nesdílená', async () => {
     const c = await o.telefon('C');
-    const kod = await b.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny).find((g) => g.nazev === 'Domácnost').sdilenyKod);
-    await c.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    const kod = (nazev) => b.p.evaluate((n) => JSON.parse(localStorage.seznamy_skupiny).find((g) => g.nazev === n).sdilenyKod, nazev);
+    await c.p.goto(`${o.web.adresa}/#kod=${await kod('Rodina')}`);
+    await cekejNa(() => skupiny(c.p), ['Vše', 'Rodina']);
+    await c.p.goto(`${o.web.adresa}/#kod=${await kod('Domácnost')}`);
     await cekejNa(() => skupiny(c.p), ['Domácnost']);
     await c.p.click('[data-f=novy]');
     assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
     await zavri(c.p);
     await c.p.click('[data-zalozka=upozorneni]');
+    await skupina(c.p, 'Vše').click();
     await c.p.click('#b-nove-upozorneni');
     assert.equal(await c.p.textContent('dialog .tlumene'), 'Nikdo jiný neuvidí.');
-    await c.p.selectOption('dialog [name=skupina]', { label: 'Domácnost (sdílená)' });
-    assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
+    await c.p.selectOption('dialog [name=skupina]', { label: 'Rodina (sdílená)' });
+    assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Rodina“.');
     await snimek(c.p, '27-kdo-uvidi');
     await zavri(c.p);
     await novaUdalost(c.p, 'Soukromá', zitra, '10:00', 'none');
-    await cekejNa(() => skupiny(c.p), ['Vše', 'Domácnost', 'Osobní']);
+    await cekejNa(() => skupiny(c.p), ['Vše', 'Rodina', 'Osobní']);
     await c.p.waitForTimeout(300);
     assert.ok(!o.naServeru('upozorneni').some((u) => u.nazev === 'Soukromá'));
     // Seznam jde ze sdílené skupiny vyjmout i bez předem založené nesdílené.
@@ -531,7 +554,7 @@ async function prevodStarychDat() {
     // První otevření nové verze může být bez připojení, převod se dokončí potom.
     await a.ctx.route('**/api/**', (r) => r.abort());
     await a.p.reload();
-    await cekejNa(() => skupiny(a.p), ['Nákup', 'Dárky a', 'Popelnice', 'Osobní']);
+    await cekejNa(() => skupiny(a.p), ['Nákup', 'Dárky a']);
     await cekejNa(() => nazvy(a.p), ['Mléko']);
     await a.ctx.unroute('**/api/**');
     await Promise.all([probud(a.p), b.p.reload()]);
@@ -542,24 +565,29 @@ async function prevodStarychDat() {
     assert.deepEqual(ka.map(([n, k]) => [n, Boolean(k)]), [['Nákup', true], ['Dárky a', false], ['Popelnice', true], ['Osobní', false]]);
     assert.equal(o.naServeru('skupina').length, 2, 'nesdílené zůstaly jen v telefonu');
     await b.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(() => skupiny(b.p), ['Vše', 'Popelnice', 'Osobní']);
     await cekejNa(() => b.p.locator('#upozorneni small').allTextContents(), ['čt 1. 1. 2099 9:00 · sdílená', 'čt 1. 1. 2099 9:00 · Osobní']);
     await b.p.click('[data-zalozka=seznamy]');
     await pridej(a.p, 'Káva');
     await cekejNa(async () => { await probud(b.p); return nazvy(b.p); }, ['Káva', 'Mléko']);
     await snimek(b.p, '14-prevod');
     // Přesun bere poslední stav ze serveru, bez připojení se odmítne.
+    await novaSkupina(a.p, 'Chalupa');
+    const chalupa = await sdilejSkupinu(a.p); await zavri(a.p);
+    await b.p.goto(`${o.web.adresa}/#kod=${chalupa}`);
+    await skupina(b.p, 'Nákup').click(); await skupina(a.p, 'Nákup').click();
     await a.ctx.route('**/api/**', (r) => r.abort());
     await a.p.click('#b-moznosti');
-    await a.p.selectOption('dialog [name=skupina]', { label: 'Popelnice (sdílená)' });
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Chalupa (sdílená)' });
     await a.p.click('dialog [type=submit]');
     await cekejNa(async () => /potřebuje připojení/.test(await a.p.textContent('dialog .chyba')), true);
     await a.ctx.unroute('**/api/**');
     await pridej(b.p, 'Rýže');
     await cekejNa(() => o.naServeru('seznam')[0].polozky.length, 3);
     await a.p.click('dialog [type=submit]');
-    await cekejNa(() => skupina(a.p, 'Popelnice').getAttribute('aria-current'), 'true');
+    await cekejNa(() => skupina(a.p, 'Chalupa').getAttribute('aria-current'), 'true');
     await cekejNa(async () => (await nazvy(a.p)).sort(), ['Káva', 'Mléko', 'Rýže']);
-    await skupina(b.p, 'Popelnice').click();
+    await skupina(b.p, 'Chalupa').click();
     await cekejNa(async () => { await probud(b.p); return (await nazvy(b.p)).sort(); }, ['Káva', 'Mléko', 'Rýže']);
     await cekejNa(async () => o.naServeru('seznam').length, 1, 'po přesunu nezbyla kopie');
 
@@ -567,9 +595,69 @@ async function prevodStarychDat() {
     const pozdni = await o.telefon('d');
     await nahraj(pozdni, 'd');
     await pozdni.p.reload();
-    await cekejNa(() => skupiny(pozdni.p), ['Popelnice', 'Dárky d', 'Osobní']);
-    await skupina(pozdni.p, 'Popelnice').click();
+    await cekejNa(() => skupiny(pozdni.p), ['Chalupa', 'Dárky d']);
+    await skupina(pozdni.p, 'Chalupa').click();
     await cekejNa(async () => (await nazvy(pozdni.p)).sort(), ['Káva', 'Mléko', 'Rýže']);
+  });
+
+  await krok('dřívější smíšené skupiny se rozdělí, sdílení seznamů a událostí je pak nezávislé', async () => {
+    const cas = { zacatek: Date.parse('2099-01-01T08:00Z'), opakovani: 'none', pasmo: 'Europe/Prague' };
+    const { kod: g } = await api('sdilene', { typ: 'skupina', data: { nazev: 'Domácnost', barva: 0 } });
+    const [KS, KU] = ['CCCC00000001', 'CCCC00000002'];
+    const s = await api('sdilene', { typ: 'seznam', kod: KS, skupina: g, data: { nazev: 'Nákup', polozky: [] } });
+    const u = await api('sdilene', { typ: 'upozorneni', kod: KU, skupina: g, data: { nazev: 'Popelnice', ...cas } });
+    const mistni = (n) => ({ id: `mistni${n}`, sdilenyKod: null, pushKod: null, nazev: n, ...cas, kdy: cas.zacatek, splneno: false, odeslano: null, zmeneno: 1 });
+    const stav = (id) => ({
+      skupiny: [
+        { id: `${id}spolecna`, nazev: 'Domácnost', barva: 0, sdilenyKod: g, telefony: [], potiz: null, zmeneno: 1 },
+        { id: `${id}vlastni`, nazev: 'Moje', barva: 1, sdilenyKod: null, telefony: [], potiz: null, zmeneno: 1 }],
+      seznamy: [
+        { id: `${id}s1`, skupina: `${id}spolecna`, sdilenyKod: KS, ...s.data },
+        { id: `${id}s2`, skupina: `${id}vlastni`, sdilenyKod: null, typ: 'nakup', nazev: 'Dárky', polozky: [], zmeneno: 1 }],
+      upozorneni: [
+        { id: `${id}u1`, skupina: `${id}spolecna`, sdilenyKod: KU, pushKod: null, ...u.data },
+        // Vznikla bez připojení a do sdílené skupiny ještě neodešla.
+        ...(id === 'e' ? [{ ...mistni('Neodeslaná'), skupina: `${id}spolecna` }] : []),
+        { ...mistni('Zubař'), skupina: `${id}vlastni` }],
+      nastaveni: { zarizeni: `telefon0${id}`, jmeno: id, zalozka: 'seznamy', skupina: `${id}spolecna` },
+    });
+    const [e, f] = [await o.telefon('e'), await o.telefon('f')];
+    for (const [t, id] of [[e, 'e'], [f, 'f']]) await t.p.evaluate((x) => { localStorage.clear(); for (const [k, v] of Object.entries(x)) localStorage.setItem(`seznamy_${k}`, JSON.stringify(v)); }, stav(id));
+    // Bez připojení je vše vidět dál, jen ještě nerozdělené.
+    await e.ctx.route('**/api/**', (r) => r.abort());
+    await e.p.reload();
+    await cekejNa(() => skupiny(e.p), ['Domácnost', 'Moje']);
+    await e.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(async () => (await udalosti(e.p)).sort(), ['Neodeslaná', 'Popelnice', 'Zubař']);
+    await e.ctx.unroute('**/api/**');
+    await Promise.all([e.p.reload(), f.p.reload()]);
+    const popis = (t) => t.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny).map((x) => [x.nazev, x.druh, x.sdilenyKod]).sort((x, y) => (x[0] + x[1]).localeCompare(y[0] + y[1])));
+    await cekejNa(async () => (await Promise.all([e, f].map(popis))).every((x) => x.length === 4 && x.every(([, druh]) => druh)), true);
+    const [pe, pf] = [await popis(e), await popis(f)];
+    assert.deepEqual(pe, pf, 'oba telefony mají tytéž skupiny');
+    assert.deepEqual(pe.map(([n, d, k]) => [n, d, Boolean(k)]), [['Domácnost', 'seznam', true], ['Domácnost', 'upozorneni', true], ['Moje', 'seznam', false], ['Moje', 'upozorneni', false]]);
+    await f.p.click('[data-zalozka=upozorneni]');
+    await cekejNa(() => skupiny(f.p).then((x) => x.sort()), ['Domácnost', 'Moje', 'Vše']);
+    await cekejNa(async () => { await probud(f.p); return (await udalosti(f.p)).sort(); }, ['Neodeslaná', 'Popelnice', 'Zubař']);
+    assert.equal(o.naServeru('upozorneni').filter((x) => x.nazev === 'Neodeslaná').length, 1);
+    // Opuštění skupiny událostí nechá seznamy a skupina se sama nevrátí.
+    await skupina(f.p, 'Domácnost').click();
+    await f.p.click('#b-skupina');
+    await tlacitko(f.p, 'Opustit skupinu').click();
+    assert.match(await f.p.locator('dialog').last().textContent(), /všechny události v ní zmizí/);
+    await tlacitko(f.p, 'Opustit').click();
+    await f.p.reload(); await probud(f.p); await f.p.waitForTimeout(400);
+    assert.deepEqual([await skupiny(f.p), await udalosti(f.p)], [['Vše', 'Moje'], ['Zubař']]);
+    await f.p.click('[data-zalozka=seznamy]');
+    assert.deepEqual(await skupiny(f.p), ['Domácnost', 'Moje']);
+    // Kdo dostane kód skupiny seznamů až teď, události nevidí.
+    const n = await o.telefon('n');
+    await n.p.goto(`${o.web.adresa}/#kod=${g}`);
+    await cekejNa(() => ouska(n.p), ['Nákup']);
+    await probud(n.p); await n.p.waitForTimeout(300);
+    await n.p.click('[data-zalozka=upozorneni]');
+    assert.deepEqual([await skupiny(n.p), await udalosti(n.p)], [['Vše'], []]);
+    await snimek(n.p, '28-bez-skupin-udalosti');
   });
 
   await krok('dřív rozeslaný kód seznamu vede do jeho skupiny', async () => {

@@ -34,7 +34,7 @@ Omezení, se kterými se počítá:
 Tvary:
 
 ```
-Skupina   { id, nazev, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
+Skupina   { id, nazev, druh: seznam|upozorneni, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
 Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
 Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
@@ -45,7 +45,7 @@ Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|z�
 `historie` (jen v telefonu) drží dřív přidané položky pro našeptávání:
 `{ seznam, nazev, mnozstvi, jednotka, pocet, naposled }`, nejvýš 400.
 
-Na serveru má skupina `{ nazev, barva, cleni: [{ kod, typ }], zmeneno }` a její seznamy
+Na serveru má skupina `{ nazev, druh, barva, udalosti|chybí, cleni: [{ kod, typ }], zmeneno }` a její seznamy
 a upozornění nesou pole `skupina` s jejím kódem. `sdilenyKod` seznamu a upozornění je
 jejich vlastní kód na serveru. `odesilani` je kód a obsah záznamu, který do sdílené
 skupiny teprve odchází, `prevest` je kód z doby před skupinami, který na převod čeká.
@@ -60,11 +60,12 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 ## První verze
 
 - Dvě záložky: **Seznamy** a **Události** (v kódu a v API zůstává název `upozorneni`).
-- **Skupiny**: pojmenované, každá má vlastní seznamy a události. Sdílí se vždy celá
-  skupina a co v ní vznikne, mají hned všichni. Na Událostech jde zobrazit vše, nebo jednu skupinu.
+- **Skupiny**: pojmenované. Skupiny seznamů a skupiny událostí jsou na sobě nezávislé, každá má
+  vlastní sdílení. Sdílí se vždy celá skupina a co v ní vznikne, mají hned všichni. Na
+  Událostech jde zobrazit vše, nebo jednu skupinu.
 - Každá skupina má vlastní barvu z osmi. Nová dostane první volnou, změnit jde v možnostech
   skupiny a u sdílené platí pro všechny. Vybraná skupina obarví celou obrazovku.
-- Seznam i událost jde přesunout do jiné skupiny. Smazání ve sdílené skupině platí pro
+- Seznam i událost jde přesunout do jiné skupiny téhož druhu. Smazání ve sdílené skupině platí pro
   všechny, opuštění skupiny jen pro daný telefon.
 - Seznamy: víc seznamů vedle sebe, v seznamu položky s množstvím a jednotkou.
 - Položky se samy řadí do regálů v pořadí z Kuchapky.
@@ -94,6 +95,7 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 
 - Jakákoli změna v Kuchapce.
 - Účty, přihlašování, hesla.
+- Skupina, která má seznamy i události zároveň.
 - Sdílení jednotlivých seznamů, událostí nebo položek — sdílí se vždy celá skupina.
 - Widget na plochu iPhonu.
 - Jiné typy seznamů než nákupní (struktura to ale nesmí zabetonovat).
@@ -182,6 +184,12 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - 2026-12-27: Nová událost bez vybrané skupiny jde vždy do nesdílené, i kdyby měla teprve
   vzniknout. Důvod: v telefonu jen se sdílenými skupinami se dřív nabízela sdílená a událost
   dostali všichni. Formuláře nově píšou, kdo záznam uvidí.
+
+- 2026-12-27: Skupiny seznamů a skupiny událostí jsou nezávislé. Důvod: zadání; sdílením
+  seznamů se nechtěně sdílely i události. Dosavadní smíšené skupiny se rozdělily: seznamy
+  zůstaly pod původním kódem, události dostaly vlastní skupinu se stejným názvem a stejnými
+  telefony, aby nikomu nic nezmizelo. Sdílené rozděluje server (`/api/rozdelit`, odkaz drží
+  pole `udalosti`), nesdílené telefon.
 
 ## Později
 

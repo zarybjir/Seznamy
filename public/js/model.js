@@ -12,6 +12,7 @@ export const OPAKOVANI = {
 };
 // Barvy skupin; ukládá se pořadí, odstíny pro světlý a tmavý režim jsou ve style.css.
 export const BARVY = ['Modrá', 'Zelená', 'Fialová', 'Oranžová', 'Tyrkysová', 'Růžová', 'Okrová', 'Šedá'];
+export const DRUHY = ['seznam', 'upozorneni'];
 export const DNY = ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'];
 export const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
@@ -88,12 +89,14 @@ export function seznam(v, ted) {
   return { typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, zmeneno: ted };
 }
 
-// Skupina drží jen název, barvu a odkazy na své seznamy a události. Ty zůstávají
+// Skupina patří buď seznamům, nebo událostem (`druh`) a drží odkazy na ně. Ty zůstávají
 // samostatnými záznamy, takže se dají měnit souběžně.
 export function skupina(v, ted) {
   if (!jeObjekt(v)) throw new Chyba('Neplatná skupina.');
+  // Bez druhu ji posílá starší verze; druh pak doplní server při rozdělení.
+  if (v.druh !== undefined && !DRUHY.includes(v.druh)) throw new Chyba('Neplatný druh skupiny.');
   return {
-    nazev: text(v.nazev, LIMITY.nazev, 'Název'), ...(v.barva !== undefined && { barva: barva(v.barva) }), cleni: [], zmeneno: ted,
+    nazev: text(v.nazev, LIMITY.nazev, 'Název'), ...(v.druh && { druh: v.druh }), ...(v.barva !== undefined && { barva: barva(v.barva) }), cleni: [], zmeneno: ted,
   };
 }
 

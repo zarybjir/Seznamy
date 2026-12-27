@@ -161,16 +161,17 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   // Změna seznamu členů skupiny. `uprav` vrací nový seznam, nebo undefined beze změny.
   const zmenCleny = (kod, uprav) => zmen(sdilene, kod, (z) => {
     if (z?.typ !== 'skupina') throw new Chyba('Skupina už neexistuje.', 404);
-    const cleni = uprav(z.data.cleni);
+    const cleni = uprav(z.data.cleni, z.data.druh);
     return cleni && { ...z, data: { ...z.data, cleni, zmeneno: Math.max(ted(), z.data.zmeneno + 1) } };
   });
 
   // Vrátí true, když člen opravdu přibyl.
   async function pridejClena(kodSkupiny, clen) {
     let pridano = false;
-    await zmenCleny(kodSkupiny, (cleni) => {
+    await zmenCleny(kodSkupiny, (cleni, druh) => {
       pridano = false;
       if (cleni.some((c) => c.kod === clen.kod)) return undefined;
+      if (druh && druh !== clen.typ) throw new Chyba(`Skupina je určená jen pro ${druh === 'seznam' ? 'seznamy' : 'události'}.`);
       if (cleni.length >= LIMITY.clenu) throw new Chyba(`Skupina má nejvýš ${LIMITY.clenu} seznamů a událostí.`);
       pridano = true;
       return [...cleni, clen];
@@ -255,7 +256,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (z.typ === 'skupina') return { kod };
     if (z.skupina) return { kod: z.skupina };
     const nova = novyKod(randomBytes(12));
-    const data = { ...skupina({ nazev: z.data.nazev }, ted()), cleni: [{ kod, typ: z.typ }] };
+    const data = { ...skupina({ nazev: z.data.nazev, druh: z.typ }, ted()), cleni: [{ kod, typ: z.typ }] };
     await sdilene.setJSON(nova, { typ: 'skupina', data }, { onlyIfNew: true });
     for (const t of await telefony(kod)) await pridejTelefon(nova, t);
     const po = await zmen(sdilene, kod, (x) => {
@@ -270,6 +271,35 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     for (const t of await telefony(kod)) await pridejTelefon(nova, t);
     await push.delete(kod);
     return { kod: nova };
+  }
+
+  // Dřív mohly být v jedné skupině seznamy i události. Seznamy zůstanou pod původním
+  // kódem, události dostanou vlastní skupinu se stejným názvem a telefony; `udalosti` na ni
+  // odkazuje, aby ji našly i ostatní telefony. Požadavky jdou po jednom, takže vznikne jediná.
+  let rozdelovani = Promise.resolve();
+  function rozdelit(telo) {
+    const vysledek = rozdelovani.then(async () => {
+      const kod = platnyKod(telo.kod);
+      const z = await nacti(kod);
+      if (z.typ !== 'skupina') throw new Chyba('Neplatný typ.');
+      if (z.data.druh) return { druh: z.data.druh, udalosti: z.data.udalosti ?? null };
+      const jeUdalost = (c) => c.typ === 'upozorneni';
+      const udalosti = z.data.cleni.filter(jeUdalost);
+      const druh = udalosti.length && udalosti.length === z.data.cleni.length ? 'upozorneni' : 'seznam';
+      const nova = druh === 'seznam' && udalosti.length ? novyKod(randomBytes(12)) : null;
+      if (nova) {
+        const { nazev, barva } = z.data;
+        await sdilene.setJSON(nova, { typ: 'skupina', data: { ...skupina({ nazev, barva, druh: 'upozorneni' }, ted()), cleni: udalosti } }, { onlyIfNew: true });
+        for (const t of await telefony(kod)) await pridejTelefon(nova, t);
+        for (const c of udalosti) await zmen(sdilene, c.kod, (x) => (x?.skupina === kod ? { ...x, skupina: nova } : undefined));
+      }
+      const po = await zmen(sdilene, kod, (x) => ({
+        ...x, data: { ...x.data, druh, ...(nova && { udalosti: nova }), cleni: nova ? x.data.cleni.filter((c) => !jeUdalost(c)) : x.data.cleni, zmeneno: Math.max(ted(), x.data.zmeneno + 1) },
+      }));
+      return { druh: po.data.druh, udalosti: nova };
+    });
+    rozdelovani = vysledek.catch(() => {});
+    return vysledek;
   }
 
   async function vytvor(telo) {
@@ -489,6 +519,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         case 'POST odhlasit': return odhlas(await telo(req));
         case 'POST presun': return presun(await telo(req));
         case 'POST prevest': return prevest(await telo(req));
+        case 'POST rozdelit': return rozdelit(await telo(req));
         case 'POST poslat': return posliTelefonu(await telo(req));
       }
     }

@@ -18,6 +18,7 @@ function vychoziJmeno() {
   return /Android/.test(ua) ? 'Android' : 'Počítač';
 }
 
+const KLICE = { seznam: 'seznamy', upozorneni: 'upozorneni', skupina: 'skupiny' };
 export const stav = {};
 function nactiVse() {
   // Skupina: { id, nazev, sdilenyKod, telefony, nacteno, potiz, aktivni }. Seznamy
@@ -37,12 +38,18 @@ function nactiVse() {
   // Dřív přidané položky pro našeptávání: { seznam, nazev, mnozstvi, jednotka, pocet, naposled }.
   stav.historie = cti('historie', []);
   vnorDoSkupin();
-  for (const g of stav.skupiny) g.barva ??= volnaBarva();
+  rozdelMistni();
+  for (const g of stav.skupiny) g.barva ??= volnaBarva(g.druh);
 }
 
-// Barva, kterou zatím nemá žádná skupina, nebo ta nejméně použitá.
-export function volnaBarva() {
-  const pouzito = BARVY.map((_, i) => stav.skupiny.filter((g) => g.barva === i).length);
+// Skupina patří seznamům, nebo událostem. Sdílená skupina z doby, kdy mohla mít obojí,
+// druh nemá a do rozdělení na serveru je vidět na obou záložkách.
+const jeDruhu = (g, druh) => !g.druh || !druh || g.druh === druh;
+export const skupinyDruhu = (druh) => stav.skupiny.filter((g) => jeDruhu(g, druh));
+
+// Barva, kterou mezi skupinami téhož druhu zatím nemá žádná, nebo ta nejméně použitá.
+export function volnaBarva(druh) {
+  const pouzito = BARVY.map((_, i) => skupinyDruhu(druh).filter((g) => g.barva === i).length);
   return pouzito.indexOf(Math.min(...pouzito));
 }
 
@@ -65,10 +72,28 @@ function vnorDoSkupin() {
     if (!stav.skupiny.some((g) => g.id === z.skupina)) {
       stav.skupiny.push(novaSkupina({
         id: z.skupina, nazev: vlastni ? z.nazev : 'Osobní', prevest: z.sdilenyKod ?? null,
-        telefony: z.telefony ?? [], nacteno: z.nacteno, aktivni: z.id,
+        telefony: z.telefony ?? [], nacteno: z.nacteno, aktivni: z.id, druh: z.polozky ? 'seznam' : 'upozorneni',
       }));
     }
     if (z.id === stav.nastaveni.aktivni) stav.nastaveni.skupina = z.skupina;
+  }
+}
+
+// Nesdílenou skupinu se seznamy i událostmi rozdělí rovnou telefon. Totéž platí pro
+// neodeslaný záznam ve skupině druhého druhu. Id vychází z původní skupiny, aby dvě okna
+// nevytvořila každé svou.
+function rozdelMistni() {
+  for (const g of [...stav.skupiny]) {
+    if (!g.druh && jeSdilena(g)) continue;
+    g.druh ??= !stav.seznamy.some((z) => z.skupina === g.id) && stav.upozorneni.some((z) => z.skupina === g.id) ? 'upozorneni' : 'seznam';
+    const jiny = g.druh === 'seznam' ? 'upozorneni' : 'seznam';
+    const id = `${g.id}${jiny[0]}`;
+    for (const z of stav[KLICE[jiny]].filter((x) => x.skupina === g.id && !x.sdilenyKod)) {
+      if (!stav.skupiny.some((x) => x.id === id)) stav.skupiny.push(novaSkupina({ id, nazev: g.nazev, barva: g.barva, druh: jiny }));
+      z.skupina = id;
+      for (const k of ['odesilani', 'odmitnuto']) delete z[k];
+      if (stav.nastaveni.skupinaU === g.id && jiny === 'upozorneni') stav.nastaveni.skupinaU = id;
+    }
   }
 }
 
@@ -92,7 +117,6 @@ window.addEventListener('storage', (e) => {
   if (e.key?.startsWith('seznamy_')) { nactiVse(); poslouchej(); }
 });
 
-const KLICE = { seznam: 'seznamy', upozorneni: 'upozorneni', skupina: 'skupiny' };
 const kolekce = (typ) => stav[KLICE[typ]];
 // Po načtení z jiného panelu jsou v `stav` nové objekty; práce jde vždy přes id.
 const najdi = (typ, id) => kolekce(typ).find((z) => z.id === id);
@@ -103,8 +127,8 @@ export const clenove = (id) => [
 const podleKodu = (kod) => [
   ...stav.skupiny.map((z) => ({ typ: 'skupina', z })), ...stav.skupiny.flatMap((g) => clenove(g.id)),
 ].find(({ z }) => z.sdilenyKod === kod);
-export const kodSkupiny = (g) => g?.sdilenyKod ?? g?.prevest ?? null;
-export const jeSdilena = (g) => Boolean(kodSkupiny(g));
+export function kodSkupiny(g) { return g?.sdilenyKod ?? g?.prevest ?? null; }
+export function jeSdilena(g) { return Boolean(kodSkupiny(g)); }
 
 // --- sdílené záznamy ---
 // Uložený záznam je poslední stav potvrzený serverem. Změny, které se teprve
@@ -127,7 +151,8 @@ export function zobrazeny(typ, z) {
 }
 
 // Stav ze serveru. Odpovědi na různé kódy se mohou předběhnout, starší se zahodí.
-function prevezmi(z, { cleni, ...data }) {
+// Druh skupiny se nepřebírá: dokud ho telefon nemá, čeká ho ještě rozdělení.
+function prevezmi(z, { cleni, druh, udalosti, ...data }) {
   if ((data.zmeneno ?? 0) >= (z.zmeneno ?? 0)) Object.assign(z, data);
 }
 const skupinaOd = (typ, z) => (typ === 'skupina' ? z : skupinaZaznamu(z));
@@ -245,8 +270,8 @@ export async function obnov(id) {
 export const obnovVse = () => Promise.all(stav.skupiny.map((g) => obnov(g.id)));
 
 // --- vznik a zánik ---
-export function pridejSkupinu(nazev, barva = volnaBarva()) {
-  const g = novaSkupina(overSkupinu({ nazev, barva }, Date.now()));
+export function pridejSkupinu(nazev, druh, barva = volnaBarva(druh)) {
+  const g = novaSkupina(overSkupinu({ nazev, druh, barva }, Date.now()));
   delete g.cleni;
   stav.skupiny.push(g);
   uloz();
@@ -288,7 +313,7 @@ export function pridejSeznam(nazev, skupina) {
 export function pridejUpozorneni(v, skupina) {
   if (skupina) overMisto(skupina);
   const data = overUpozorneni(v, Date.now());
-  const u = { id: noveId(), skupina: skupina ?? pridejSkupinu('Osobní'), sdilenyKod: null, pushKod: null, ...data };
+  const u = { id: noveId(), skupina: skupina ?? pridejSkupinu('Osobní', 'upozorneni'), sdilenyKod: null, pushKod: null, ...data };
   stav.upozorneni.push(u);
   uloz();
   synchronizuj();
@@ -411,8 +436,8 @@ export async function sdilejSkupinu(id) {
     let g = najdi('skupina', id);
     if (!g || g.sdilenyKod) return;
     overMisto(id, 0);
-    const { nazev, barva } = g;
-    const { kod, data } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev, barva } });
+    const { nazev, barva, druh } = g;
+    const { kod, data } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev, barva, druh } });
     g = najdi('skupina', id);
     if (!g) return; // mezitím smazáno
     const mezitim = [
@@ -436,8 +461,8 @@ const pripojSkupinu = (kod, jenCekajici = false) => poRade(kod, async () => {
   const nove = !g && !cekaly.length;
   if (nove && jenCekajici) return false;
   if (!g) {
-    g = cekaly.shift() ?? novaSkupina({ nazev: odpoved.data.nazev, barva: volnaBarva() });
-    Object.assign(g, { sdilenyKod: kod, prevest: null, zmeneno: 0 });
+    g = cekaly.shift() ?? novaSkupina({ nazev: odpoved.data.nazev, barva: volnaBarva(odpoved.data.druh) });
+    Object.assign(g, { sdilenyKod: kod, prevest: null, zmeneno: 0, druh: odpoved.data.druh });
   }
   if (nove) {
     stav.skupiny.push(g);
@@ -509,7 +534,7 @@ export const jePrihlaseno = () => stav.nastaveni.prihlaseno === otisk();
 // Seznam nebo událost, které do sdílené skupiny ještě neodešly.
 export const cekaNaOdeslani = (z) => !z.sdilenyKod && jeSdilena(skupinaZaznamu(z));
 export const cekaNaServer = (u) => neodeslane(u) || !jePrihlaseno();
-const nedokonceno = () => stav.uklid.length > 0 || stav.skupiny.some((g) => g.prevest)
+const nedokonceno = () => stav.uklid.length > 0 || stav.skupiny.some((g) => g.prevest || nerozdelena(g))
   || stav.cekajici.some((x) => x.trvala) || [...stav.seznamy, ...stav.upozorneni].some(cekaNaOdeslani)
   || (stav.nastaveni.push && stav.nastaveni.sub && (stav.upozorneni.some((u) => neodeslane(u) || prebytecna(u)) || !jePrihlaseno()));
 
@@ -583,6 +608,33 @@ async function prevedSkupiny() {
   }
 }
 
+// Sdílená skupina z doby, kdy mohla mít seznamy i události: rozdělí ji server, aby
+// všechny telefony dostaly stejnou skupinu událostí. Připojí se k ní jen ty, které obojí
+// měly; kdo dostane kód až potom, dostane jen jeden druh.
+const nerozdelena = (g) => g.sdilenyKod && !g.druh && g.potiz !== 'pryc';
+async function rozdelSkupiny() {
+  for (const { id, sdilenyKod: kod } of stav.skupiny.filter(nerozdelena)) {
+    try {
+      const { druh, udalosti } = await poRade(kod, () => volej('POST', 'rozdelit', { kod }));
+      if (udalosti) {
+        await pripojSkupinu(udalosti);
+        const nova = stav.skupiny.find((g) => g.sdilenyKod === udalosti);
+        // Události, které ještě neodešly, patří také do nové skupiny.
+        for (const u of stav.upozorneni) if (u.skupina === id) { u.skupina = nova.id; delete u.odmitnuto; }
+        if (stav.nastaveni.skupinaU === id) stav.nastaveni.skupinaU = nova.id;
+      }
+      const g = najdi('skupina', id);
+      if (g) g.druh = druh;
+      rozdelMistni();
+      uloz();
+    } catch (e) {
+      if (prechodna(e)) { oznacPotiz('skupina', id, e); uloz(); throw e; }
+      if (e.status === 404) { oznacPotiz('skupina', id, e); uloz(); }
+      console.warn(e.message);
+    }
+  }
+}
+
 // Odešle do sdílené skupiny seznam nebo událost, které v ní vznikly v telefonu.
 // Kód i obsah se uloží před prvním pokusem, takže opakování nevytvoří druhý záznam,
 // a změny provedené mezitím se pošlou až po něm.
@@ -617,6 +669,7 @@ async function odesliZaznam(typ, id) {
 
 async function jednaSynchronizace() {
   await prevedSkupiny();
+  await rozdelSkupiny();
   await ukliz();
   for (const typ of ['seznam', 'upozorneni']) {
     for (const { id } of kolekce(typ).filter(cekaNaOdeslani)) {

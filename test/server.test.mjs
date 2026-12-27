@@ -297,6 +297,44 @@ function sada(nazev, pripravUloziste) {
       assert.equal(zpravy.length, 0);
     });
 
+    test('rozdělení: seznamy a události dostanou vlastní skupinu, telefony zůstanou', async () => {
+      const { kod: g } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'Domácnost', barva: 3 } });
+      await prihlas(1, g); await prihlas(2, g);
+      await doSkupiny(g, KS, 'seznam'); await doSkupiny(g, KU, 'upozorneni');
+      // Ptá se každý telefon zvlášť, třeba i naráz.
+      const v = await Promise.all([1, 2, 3].map(() => volej('POST', 'rozdelit', { kod: g })));
+      const { udalosti } = v[0];
+      assert.match(udalosti, /^[0-9A-Z]{12}$/);
+      for (const x of v) assert.deepEqual(x, { status: 200, druh: 'seznam', udalosti });
+      const [s, u] = [await volej('GET', `sdilene/${g}`), await volej('GET', `sdilene/${udalosti}`)];
+      assert.deepEqual([s.data.druh, s.obsah.map((c) => c.kod), s.data.cleni.length], ['seznam', [KS], 1]);
+      assert.deepEqual([u.data.druh, u.data.nazev, u.data.barva, u.obsah.map((c) => c.kod)], ['upozorneni', 'Domácnost', 3, [KU]]);
+      assert.equal(u.telefony.length, 2);
+      // Opuštění událostí se seznamů netýká.
+      await volej('POST', 'odhlasit', { zarizeni: ID(2), kody: [udalosti] });
+      zpravy.length = 0;
+      ted = T0 + 3600e3; await api.tik();
+      await volej('POST', `sdilene/${KS}`, { op: 'pridat', polozka: polozka(1), od: { id: ID(1), jmeno: 'A' } });
+      assert.deepEqual(zpravy.map((z) => [z.kam, z.titul]), [['1', 'Léky'], ['2', 'Nákup']]);
+      // Druhý druh do skupiny nejde založit ani přesunout.
+      assert.equal((await doSkupiny(g, 'AAAA00000003', 'upozorneni')).status, 400);
+      assert.equal((await volej('GET', 'sdilene/AAAA00000003')).status, 404);
+      assert.equal((await volej('POST', 'presun', { kod: KU, skupina: g })).status, 400);
+      assert.equal((await volej('GET', `sdilene/${udalosti}`)).obsah.length, 1);
+      await volej('POST', `sdilene/${g}`, { op: 'prejmenovat', nazev: 'Doma' });
+      assert.equal((await volej('POST', 'rozdelit', { kod: g })).udalosti, udalosti);
+    });
+
+    test('rozdělení: skupina s jediným druhem zůstane celá', async () => {
+      const [{ kod: x }, { kod: y }] = [await novaSkupina(), await novaSkupina()];
+      await doSkupiny(x, KU, 'upozorneni');
+      assert.deepEqual(await volej('POST', 'rozdelit', { kod: x }), { status: 200, druh: 'upozorneni', udalosti: null });
+      assert.deepEqual(await volej('POST', 'rozdelit', { kod: y }), { status: 200, druh: 'seznam', udalosti: null });
+      assert.equal((await volej('GET', `sdilene/${x}`)).obsah.length, 1);
+      assert.equal((await volej('POST', 'rozdelit', { kod: KU })).status, 400);
+      assert.equal((await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'X', druh: 'jiny' } })).status, 400);
+    });
+
     test('převod: oba telefony dostanou stejnou skupinu a sdílení zůstane', async () => {
       const { kod } = await novySeznam([polozka(1)]);
       await prihlas(1, kod); await prihlas(2, kod);
