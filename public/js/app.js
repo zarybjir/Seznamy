@@ -334,7 +334,8 @@ const ulozit = (text = 'Uložit') => h('button', { type: 'submit', class: 'hlavn
 
 function dialogNovySeznam() {
   dialog('Nový seznam', formular((d) => D.pridejSeznam(d.nazev, aktivniSkupina().id),
-    pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })), h('div', { class: 'tlacitka' }, ulozit('Vytvořit'))));
+    pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })),
+    h('p', { class: 'tlumene' }, kdoUvidi(aktivniSkupina())), h('div', { class: 'tlacitka' }, ulozit('Vytvořit'))));
 }
 
 const vyberBarvy = (vybrana) => h('fieldset', { class: 'volby barvy' }, h('legend', {}, 'Barva'),
@@ -349,17 +350,26 @@ function dialogNovaSkupina() {
   h('div', { class: 'tlacitka' }, ulozit('Vytvořit'), h('button', { type: 'submit', value: 'sdilet' }, 'Vytvořit a sdílet'))));
 }
 
-// Výběr skupiny. U přesunu ze sdílené skupiny upozorní, že záznam ostatním zmizí.
+const kdoUvidi = (g) => (g && D.jeSdilena(g) ? `Uvidí všichni ve sdílené skupině „${nazevSkupiny(g)}“.` : 'Nikdo jiný neuvidí.');
+
+// Výběr skupiny s větou, kdo záznam uvidí. Když jsou všechny skupiny sdílené, nabídne
+// se i nová nesdílená; její hodnota je prázdná a vznikne až při uložení.
 function vyberSkupiny(vybrana, presun = false) {
   const puvodni = stav.skupiny.find((g) => g.id === vybrana);
-  const pozor = h('p', { class: 'tlumene', role: 'status' });
+  const popis = h('p', { class: 'tlumene', role: 'status' });
+  const popisz = (id) => {
+    popis.textContent = presun && D.jeSdilena(puvodni) && id !== vybrana ? `Přesun platí pro všechny, kdo mají skupinu „${nazevSkupiny(puvodni)}“.`
+      : kdoUvidi(stav.skupiny.find((g) => g.id === id));
+  };
+  popisz(vybrana);
   return [
-    pole('Skupina', h('select', { name: 'skupina', onchange: (e) => {
-      pozor.textContent = presun && D.jeSdilena(puvodni) && e.target.value !== vybrana ? `Přesun platí pro všechny, kdo mají skupinu „${nazevSkupiny(puvodni)}“.` : '';
-    } }, stav.skupiny.map((g) => h('option', { value: g.id, selected: g.id === vybrana }, `${nazevSkupiny(g)}${D.jeSdilena(g) ? ' (sdílená)' : ''}`)))),
-    presun && pozor,
+    pole('Skupina', h('select', { name: 'skupina', onchange: (e) => popisz(e.target.value) },
+      stav.skupiny.map((g) => h('option', { value: g.id, selected: g.id === vybrana }, `${nazevSkupiny(g)}${D.jeSdilena(g) ? ' (sdílená)' : ''}`)),
+      stav.skupiny.every(D.jeSdilena) && h('option', { value: '', selected: !vybrana }, 'Osobní (nová, nesdílená)'))),
+    popis,
   ];
 }
+const skupinaNeboNova = (id) => id || D.pridejSkupinu('Osobní');
 
 function potvrd(titul, text, tlacitko, f) {
   const d = dialog(titul, h('div', { class: 'sloupec' }, h('p', {}, text), h('div', { class: 'tlacitka' },
@@ -380,7 +390,7 @@ function dialogMoznosti() {
   const d = dialog('Možnosti seznamu',
     formular(async (v) => {
       if (v.nazev !== s.nazev) await D.zmen('seznam', id, { op: 'prejmenovat', nazev: v.nazev });
-      if (v.skupina !== s.skupina) D.vyberSeznam(await D.presun('seznam', id, v.skupina));
+      if (v.skupina !== s.skupina) D.vyberSeznam(await D.presun('seznam', id, skupinaNeboNova(v.skupina)));
     },
     pole('Název', h('input', { name: 'nazev', value: s.nazev, maxlength: 100 })), ...vyberSkupiny(s.skupina, true),
     h('div', { class: 'tlacitka' }, ulozit())),
@@ -444,8 +454,8 @@ function dialogPolozka(id, p) {
 function dialogUpozorneni(id) {
   const puvodni = id && stav.upozorneni.find((x) => x.id === id);
   const u = puvodni && D.zobrazeny('upozorneni', puvodni);
-  // Nová událost bez vybrané skupiny patří raději do nesdílené.
-  const vychoziSkupina = u?.skupina ?? (vybranaUdalosti() ?? stav.skupiny.find((g) => !D.jeSdilena(g)) ?? stav.skupiny[0])?.id;
+  // Nová událost bez vybrané skupiny patří vždy do nesdílené, třeba i nové.
+  const vychoziSkupina = u?.skupina ?? (vybranaUdalosti() ?? stav.skupiny.find((g) => !D.jeSdilena(g)))?.id;
   const d0 = new Date(u ? u.kdy : Math.ceil((Date.now() + 60_000) / 3600_000) * 3600_000);
   const vychozi = { datum: datumPole(d0), cas: casPole(d0), opakovani: u?.opakovani ?? 'none' };
 
@@ -506,9 +516,9 @@ function dialogUpozorneni(id) {
     async () => {
       const v = hodnoty(f);
       const op = { op: 'upravit', nazev: v.nazev, ...termin(v) };
-      if (!u) { D.pridejUpozorneni({ ...op, splneno: false }, v.skupina); return; }
+      if (!u) { D.pridejUpozorneni({ ...op, splneno: false }, v.skupina || undefined); return; }
       if (termin(v) || v.nazev !== u.nazev) await D.zmen('upozorneni', id, op);
-      await D.presun('upozorneni', id, v.skupina);
+      await D.presun('upozorneni', id, skupinaNeboNova(v.skupina));
     },
     pole('Název', h('input', { name: 'nazev', value: u?.nazev ?? '', maxlength: 100, autofocus: !u })),
     h('div', { class: 'dvojice' },
@@ -528,7 +538,7 @@ function dialogUpozorneni(id) {
           .map(([k, t]) => h('option', { value: k, selected: k === vlastni.jednotka }, t))))),
       h('fieldset', { class: 'volby dny' }, h('legend', {}, 'Ve dnech'), DNY.map((t, i) => h('label', {},
         h('input', { type: 'checkbox', name: 'den', value: i + 1, checked: vlastni.dny?.includes(i + 1) }), h('span', {}, t))))),
-    ...(vychoziSkupina ? vyberSkupiny(vychoziSkupina, Boolean(u)) : []),
+    ...(stav.skupiny.length ? vyberSkupiny(vychoziSkupina, Boolean(u)) : []),
     shrnuti,
     h('div', { class: 'tlacitka' }, ulozit(u ? 'Uložit' : 'Vytvořit'))),
   u && h('div', { class: 'sloupec' },

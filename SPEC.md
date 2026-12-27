@@ -179,6 +179,10 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   aplikací (Listonic, AnyList, OurGroceries, Bring!). Navýšení množství se neoznamuje, je to
   úprava, ne přidání. Historie zůstává v telefonu a na server se neposílá.
 
+- 2026-12-27: Nová událost bez vybrané skupiny jde vždy do nesdílené, i kdyby měla teprve
+  vzniknout. Důvod: v telefonu jen se sdílenými skupinami se dřív nabízela sdílená a událost
+  dostali všichni. Formuláře nově píšou, kdo záznam uvidí.
+
 ## Později
 
 - Ruční přeřazení položky do jiného regálu a vlastní pořadí regálů.

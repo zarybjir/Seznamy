@@ -473,6 +473,35 @@ async function barvyAVylepseni() {
     assert.ok(await a.p.evaluate(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth; }), 'barvy se vejdou');
     await snimek(a.p, '26-uzky-tmavy');
   });
+
+  await krok('v telefonu jen se sdílenou skupinou je nová událost výchozí nesdílená', async () => {
+    const c = await o.telefon('C');
+    const kod = await b.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny).find((g) => g.nazev === 'Domácnost').sdilenyKod);
+    await c.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => skupiny(c.p), ['Domácnost']);
+    await c.p.click('[data-f=novy]');
+    assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
+    await zavri(c.p);
+    await c.p.click('[data-zalozka=upozorneni]');
+    await c.p.click('#b-nove-upozorneni');
+    assert.equal(await c.p.textContent('dialog .tlumene'), 'Nikdo jiný neuvidí.');
+    await c.p.selectOption('dialog [name=skupina]', { label: 'Domácnost (sdílená)' });
+    assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
+    await snimek(c.p, '27-kdo-uvidi');
+    await zavri(c.p);
+    await novaUdalost(c.p, 'Soukromá', zitra, '10:00', 'none');
+    await cekejNa(() => skupiny(c.p), ['Vše', 'Domácnost', 'Osobní']);
+    await c.p.waitForTimeout(300);
+    assert.ok(!o.naServeru('upozorneni').some((u) => u.nazev === 'Soukromá'));
+    // Seznam jde ze sdílené skupiny vyjmout i bez předem založené nesdílené.
+    await b.p.click('[data-zalozka=seznamy]');
+    await skupina(b.p, 'Domácnost').click();
+    await b.p.click('#b-moznosti');
+    await b.p.selectOption('dialog [name=skupina]', { label: 'Osobní (nová, nesdílená)' });
+    await b.p.click('dialog [type=submit]');
+    await cekejNa(() => skupina(b.p, 'Osobní').getAttribute('aria-current'), 'true');
+    await cekejNa(async () => o.naServeru('seznam').length, 0);
+  });
   await o.web.zavri();
 }
 
