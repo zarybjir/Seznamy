@@ -39,7 +39,7 @@ Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka],
 Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
-            sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
+            nevyrizeno (ms)|null, sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
 ```
 
 `historie` (jen v telefonu) drží dřív přidané položky pro našeptávání:
@@ -51,7 +51,8 @@ jejich vlastní kód na serveru. `odesilani` je kód a obsah záznamu, který do
 skupiny teprve odchází, `prevest` je kód z doby před skupinami, který na převod čeká.
 
 `zacatek` je první zadaný termín, další se vždy počítají od něj v pásmu `pasmo`.
-`odeslano` je termín, ke kterému už notifikace odešla. `pushKod` je kód kopie
+`odeslano` je termín, ke kterému už notifikace odešla. `nevyrizeno` je poslední nastalý
+termín opakované události, který nikdo neodškrtl. `pushKod` je kód kopie
 nesdíleného upozornění na serveru, `synchr` je její poslední odeslaná verze.
 
 Citlivost: nic citlivého, ale kód skupiny je jediné heslo — kdo ho má, vidí i mění.
@@ -77,6 +78,8 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - U seznamu je vidět, kolik je hotovo, a u skupiny, kolik zbývá.
 - Událost jde rychle nastavit na Za hodinu, Dnes večer, Zítra ráno nebo Za týden; tím se
   i odkládá jednorázová událost, jejíž čas už nastal.
+- Událost, jejíž čas nastal, zůstane v oddílu Čas nastal, dokud ji někdo v aplikaci neodškrtne.
+  Klepnutí na notifikaci jen otevře aplikaci. U opakované se odškrtne jeden termín.
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
   škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
@@ -190,6 +193,11 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   zůstaly pod původním kódem, události dostaly vlastní skupinu se stejným názvem a stejnými
   telefony, aby nikomu nic nezmizelo. Sdílené rozděluje server (`/api/rozdelit`, odkaz drží
   pole `udalosti`), nesdílené telefon.
+
+- 2026-12-28: Opakovaná událost po notifikaci čeká na odškrtnutí. Důvod: zadání; dřív se hned
+  posunula na další termín a vypadala jako splněná. Další termín se oznámí i bez odškrtnutí.
+  Odškrtnutí splní jen jeden termín (i předem), celé opakování ukončuje tlačítko ve formuláři.
+  Nahrazuje rozhodnutí z 2026-12-23, podle kterého odškrtnutí opakování ukončilo.
 
 ## Později
 

@@ -4,7 +4,7 @@ import { doSkupin } from './sekce.js';
 import { navrhni, stejne } from './napoveda.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
-import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, OPAKOVANI, plural, popisOpakovani, prectiKod, zobrazKod } from './model.js';
+import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, nastalyTermin, OPAKOVANI, plural, popisOpakovani, prectiKod, zobrazKod } from './model.js';
 import { iosVProhlizeci, obnovPush, stavPushe, vypniPush, zapniPush } from './push.js';
 
 const $ = (id) => document.getElementById(id);
@@ -177,7 +177,7 @@ function kresliNavrhy() {
 const OBDOBI = ['Čas nastal', 'Dnes', 'Zítra', 'Do týdne', 'Později', 'Splněné'];
 function denUdalosti(u) {
   if (u.splneno) return 5;
-  if (u.kdy <= Date.now()) return 0;
+  if (nastalyTermin(u, Date.now())) return 0;
   const d = new Date();
   const konecDne = (posun) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + posun + 1).getTime();
   return u.kdy < konecDne(0) ? 1 : u.kdy < konecDne(1) ? 2 : u.kdy < konecDne(7) ? 3 : 4;
@@ -186,7 +186,8 @@ function denUdalosti(u) {
 function kresliUpozorneni() {
   const vybrana = vybranaUdalosti();
   const vse = stav.upozorneni.filter((u) => !vybrana || u.skupina === vybrana.id).map((u) => ({ ...D.zobrazeny('upozorneni', u), id: u.id }));
-  const razeni = (a, b) => a.kdy - b.kdy;
+  const termin = (u) => nastalyTermin(u, Date.now()) ?? u.kdy;
+  const razeni = (a, b) => termin(a) - termin(b);
   const splnene = vse.filter((u) => u.splneno).sort(razeni);
   const videt = [...vse.filter((u) => !u.splneno).sort(razeni), ...(stav.nastaveni.splneneU ? splnene : [])];
   const podklad = videt.map((u) => {
@@ -198,7 +199,7 @@ function kresliUpozorneni() {
       barva: g && barvaSkupiny(g),
       vSkupine: !vybrana && vSkupine !== u.nazev && vSkupine,
       popis: [
-        den === 1 || den === 2 ? hodiny(new Date(u.kdy)) : kdyText(u.kdy),
+        den === 1 || den === 2 ? hodiny(new Date(u.kdy)) : kdyText(termin(u)),
         u.opakovani !== 'none' && popisOpakovani(u.opakovani),
         !vybrana && vSkupine === u.nazev && D.jeSdilena(g) && 'sdílená',
         g?.potiz === 'sit' && 'bez připojení', g?.potiz === 'pryc' && 'na serveru už není',
@@ -209,7 +210,7 @@ function kresliUpozorneni() {
   vymen($('upozorneni'), podklad, () => OBDOBI.map((nazev, den) => [nazev, den, podklad.filter((x) => x.den === den)])
     .filter(([, , x]) => x.length)
     .map(([nazev, den, x]) => oddil(nazev, den === 0 && 'nastalo', x.map(({ u, popis, barva, vSkupine }) => h('li', { class: u.splneno && 'splneno', 'data-barva': barva },
-      h('label', {}, h('input', { type: 'checkbox', checked: u.splneno, 'data-f': `c${u.id}`, 'aria-label': `${u.nazev}: ${u.opakovani === 'none' ? 'splněno' : 'ukončit opakování'}`, onchange: () => prepniUpozorneni(u) })),
+      h('label', {}, h('input', { type: 'checkbox', checked: u.splneno, 'data-f': `c${u.id}`, 'aria-label': `${u.nazev}: splněno`, onchange: () => prepniUpozorneni(u) })),
       h('button', { type: 'button', 'data-f': `b${u.id}`, onclick: () => dialogUpozorneni(u.id) },
         h('span', { class: 'nazev' }, u.nazev), h('small', {}, popis, vSkupine && ' · ', vSkupine && h('span', { class: 'vskupine' }, vSkupine))))))));
   $('upozorneni-prazdno').textContent = videt.length ? '' : splnene.length ? 'Všechny události jsou splněné.' : 'Zatím žádná událost. Přidá se tlačítkem nahoře a v zadaný čas přijde notifikace.';
@@ -297,12 +298,23 @@ function vyprazdni() {
   hlaska(`Smazáno položek: ${polozky.length}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'vratit', polozky }) });
 }
 
+// U opakované události se odškrtne jen nastalý, případně nejbližší termín. Celé opakování
+// ukončuje tlačítko ve formuláři.
 function prepniUpozorneni(u) {
-  zmen('upozorneni', u.id, { op: 'splnit', splneno: !u.splneno });
-  if (!u.splneno) {
-    hlaska(`${u.opakovani === 'none' ? 'Splněno' : 'Opakování ukončeno'}: ${u.nazev}`,
-      { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'splnit', splneno: false }) });
+  if (u.opakovani !== 'none' && !u.splneno) {
+    const termin = nastalyTermin(u, Date.now()) ?? u.kdy;
+    zmen('upozorneni', u.id, { op: 'vyridit', termin });
+    hlaska(`Splněno: ${u.nazev}. Další termín: ${kdyText(dalsiTermin(u, Math.max(termin, Date.now())))}.`,
+      { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'nevyridit', termin }) });
+    return;
   }
+  zmen('upozorneni', u.id, { op: 'splnit', splneno: !u.splneno });
+  if (!u.splneno) hlaska(`Splněno: ${u.nazev}`, { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'splnit', splneno: false }) });
+}
+
+function ukonciOpakovani(u) {
+  zmen('upozorneni', u.id, { op: 'splnit', splneno: true });
+  hlaska(`Opakování ukončeno: ${u.nazev}`, { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'splnit', splneno: false }) });
 }
 
 function prectiMnozstvi(v) {
@@ -551,6 +563,7 @@ function dialogUpozorneni(id) {
     shrnuti,
     h('div', { class: 'tlacitka' }, ulozit(u ? 'Uložit' : 'Vytvořit'))),
   u && h('div', { class: 'sloupec' },
+    u.opakovani !== 'none' && !u.splneno && h('button', { type: 'button', onclick: () => { d.close(); ukonciOpakovani({ ...u, id }); } }, 'Ukončit opakování'),
     h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('upozorneni', u); } }, 'Smazat událost')));
 
   const f = d.querySelector('form');

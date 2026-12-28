@@ -1,7 +1,6 @@
 // Data v telefonu, sdílené změny a synchronizace upozornění se serverem.
-import { dalsiTermin } from './cas.js';
 import { volej } from './api.js';
-import { BARVY, Chyba, LIMITY, novyKod, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
+import { BARVY, Chyba, LIMITY, novyKod, posunTermin, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
 
 const cti = (k, vychozi) => {
   try { return JSON.parse(localStorage.getItem(`seznamy_${k}`)) ?? vychozi; } catch { return vychozi; }
@@ -508,11 +507,12 @@ export const posliTelefonu = (g, t) => volej('POST', 'poslat', {
 
 // --- synchronizace ---
 // Opakovaná upozornění jen v telefonu se posouvají tady, ostatní posouvá server.
+// Nastalý termín zůstává nevyřízený, dokud ho někdo neodškrtne.
 export function posunProsla() {
   let zmena = false;
   for (const u of stav.upozorneni) {
     if (!u.sdilenyKod && !u.splneno && u.opakovani !== 'none' && u.kdy <= Date.now()) {
-      u.kdy = dalsiTermin(u, Date.now());
+      posunTermin(u, Date.now());
       zmena = true;
     }
   }
@@ -643,10 +643,10 @@ async function odesliZaznam(typ, id) {
   const g = z && skupinaZaznamu(z);
   if (!g?.sdilenyKod || z.sdilenyKod) return;
   if (!z.odesilani) {
-    const { nazev, polozky, zacatek, opakovani, pasmo, splneno, odeslano } = structuredClone(z);
+    const { nazev, polozky, zacatek, opakovani, pasmo, splneno, odeslano, kdy, nevyrizeno } = structuredClone(z);
     z.odesilani = {
       kod: novyKod(crypto.getRandomValues(new Uint8Array(12))), ops: [],
-      data: typ === 'seznam' ? { nazev, polozky } : { nazev, zacatek, opakovani, pasmo, splneno, odeslano },
+      data: typ === 'seznam' ? { nazev, polozky } : { nazev, zacatek, opakovani, pasmo, splneno, odeslano, kdy, nevyrizeno },
     };
     uloz();
   }

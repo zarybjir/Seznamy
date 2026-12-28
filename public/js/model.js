@@ -117,13 +117,33 @@ function prvniTermin(c, ted) {
 }
 
 // odeslano = termín, ke kterému už odešla notifikace. Brání dvojímu doručení.
+// nevyrizeno = poslední nastalý termín opakované události, který nikdo neodškrtl.
 export function upozorneni(v, ted) {
   if (!jeObjekt(v)) throw new Chyba('Neplatná událost.');
   const c = casovaCast(v);
   return {
     nazev: text(v.nazev, LIMITY.nazev, 'Název'),
     ...c, kdy: prvniTermin(c, ted), splneno: v.splneno === true, odeslano: null, zmeneno: ted,
+    nevyrizeno: c.opakovani !== 'none' && Number.isSafeInteger(v.nevyrizeno) && v.nevyrizeno <= ted ? v.nevyrizeno : null,
   };
+}
+
+// Opakovaná událost jde po nastalém termínu na další, ten nastalý ale čeká na odškrtnutí.
+export function posunTermin(u, ted) {
+  while (u.kdy <= ted) Object.assign(u, { nevyrizeno: u.kdy, kdy: dalsiTermin(u, u.kdy) });
+}
+
+// Termín, který už nastal a není odškrtnutý; jinak null.
+export function nastalyTermin(u, ted) {
+  if (u.splneno) return null;
+  return u.kdy <= ted ? u.kdy : (u.opakovani !== 'none' && u.nevyrizeno) || null;
+}
+
+// Patří čas mezi termíny události? Chrání před posunutím na čas, který v opakování není.
+const jeTermin = (u, t) => Number.isSafeInteger(t) && u.opakovani !== 'none' && dalsiTermin(u, t - 1) === t;
+// Budoucí termín podle telefonu: některý mohl být odškrtnutý předem.
+export function prevezmiKdy(u, kdy, ted) {
+  if (kdy > ted && jeTermin(u, kdy)) u.kdy = kdy;
 }
 
 function najdi(s, key) {
@@ -176,6 +196,7 @@ const OPERACE_SKUPINA = {
 function nastavSplneno(u, splneno, ted) {
   if (u.splneno === splneno) return;
   u.splneno = splneno;
+  u.nevyrizeno = null;
   // Po vrácení se nesmí doručit termín, který mezitím uplynul.
   if (!splneno && u.kdy <= ted) {
     if (u.opakovani === 'none') u.odeslano = u.kdy;
@@ -191,10 +212,24 @@ const OPERACE_UPOZORNENI = {
     });
     if (c.zacatek !== u.zacatek || c.opakovani !== u.opakovani || c.pasmo !== u.pasmo) {
       Object.assign(u, c, { kdy: prvniTermin(c, ted), odeslano: null });
+      if (c.opakovani === 'none') u.nevyrizeno = null;
     }
     if (op.splneno !== undefined) nastavSplneno(u, logicka(op.splneno), ted);
   },
   splnit(u, op, ted) { nastavSplneno(u, logicka(op.splneno), ted); },
+  // Splní jediný termín opakované události, nastalý i nadcházející; opakování jde dál.
+  vyridit(u, op, ted) {
+    // Nastalý termín nemusí do opakování patřit, když se mezitím změnil čas události.
+    if (op.termin !== u.nevyrizeno && !jeTermin(u, op.termin)) throw new Chyba('Neplatný termín.');
+    if (u.kdy <= op.termin) Object.assign(u, { odeslano: u.kdy, kdy: dalsiTermin(u, Math.max(ted, op.termin)) });
+    if (u.nevyrizeno <= op.termin) u.nevyrizeno = null;
+  },
+  // Vrácení odškrtnutého termínu. Nastalý se znovu neoznamuje, budoucí ano.
+  nevyridit(u, op, ted) {
+    if (u.opakovani === 'none' || !Number.isSafeInteger(op.termin) || (op.termin > ted && !jeTermin(u, op.termin))) throw new Chyba('Neplatný termín.');
+    if (op.termin <= ted) u.nevyrizeno = Math.max(u.nevyrizeno ?? 0, op.termin);
+    else if (op.termin < u.kdy) Object.assign(u, { kdy: op.termin, odeslano: null });
+  },
 };
 
 const OPERACE = { seznam: OPERACE_SEZNAM, upozorneni: OPERACE_UPOZORNENI, skupina: OPERACE_SKUPINA };

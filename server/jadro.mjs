@@ -2,7 +2,7 @@
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
 import { dalsiTermin } from '../public/js/cas.js';
-import { Chyba, LIMITY, klic, novyKod, prectiKod, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
+import { Chyba, LIMITY, klic, novyKod, prectiKod, prevezmiKdy, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
 
 const MINUTA = 60_000;
 
@@ -143,12 +143,18 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (telo.typ !== 'upozorneni') throw new Chyba('Neplatný typ.');
     const data = upozorneni(telo.data, ted());
     prevezmiOdeslano(data, telo.data.odeslano);
+    prevezmiKdy(data, telo.data.kdy, ted());
     await pridejTelefon(kod, telefon(telo.telefon));
     if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
     const { modified } = await sdilene.setJSON(kod, { typ: 'upozorneni', data }, { onlyIfNew: true });
     if (modified) return { kod, typ: 'upozorneni', data };
     const { nazev, zacatek, opakovani, pasmo, splneno } = data;
-    const z = await zmenZaznam(kod, (x) => proved(x.typ, x.data, { op: 'upravit', nazev, zacatek, opakovani, pasmo, splneno }, ted()));
+    const z = await zmenZaznam(kod, (x) => {
+      const d = proved(x.typ, x.data, { op: 'upravit', nazev, zacatek, opakovani, pasmo, splneno }, ted());
+      // Termín, který právě nastal a ještě neodešel, smí přeskočit jen odškrtnutí.
+      if (d.kdy > ted() || telo.data.nevyrizeno === null) prevezmiKdy(d, telo.data.kdy, ted());
+      return d;
+    });
     return { kod, ...z };
   }
 
@@ -228,6 +234,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (typ === 'upozorneni') {
       const kopie = pushKod && await sdilene.get(pushKod, { type: 'json' });
       prevezmiOdeslano(data, kopie ? kopie.data.odeslano : telo.data.odeslano);
+      prevezmiKdy(data, telo.data.kdy, ted());
       if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
     }
     const { modified } = await sdilene.setJSON(kod, { typ, data, skupina: kodSkupiny }, { onlyIfNew: true });
@@ -449,7 +456,8 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const u = await sdilene.get(kod, { type: 'json' });
     const { cile, nazev, kdy, pokus } = z.data;
     let doruceno = 0;
-    if (u && !u.data.splneno) {
+    // Opakovanou mezitím někdo mohl odškrtnout, pak už se neposílá.
+    if (u && !u.data.splneno && !(u.data.opakovani !== 'none' && u.data.nevyrizeno === null)) {
       doruceno = await posliTermin(kod, u, (t) => cile.includes(t.id), nazev, kdy, pokus);
     }
     await terminy.delete(klicT);
@@ -469,7 +477,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         odeslat = null;
         if (z.typ !== 'upozorneni' || z.data.kdy !== kdy || !ceka(z.data)) return undefined;
         const u = { ...z.data, odeslano: kdy };
-        if (u.opakovani !== 'none') u.kdy = dalsiTermin(u, ted());
+        if (u.opakovani !== 'none') Object.assign(u, { nevyrizeno: kdy, kdy: dalsiTermin(u, ted()) });
         odeslat = u;
         return u;
       });

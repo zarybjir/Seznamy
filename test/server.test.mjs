@@ -463,6 +463,60 @@ function sada(nazev, pripravUloziste) {
       assert.equal((await api.terminy.list()).blobs.length, 0);
     });
 
+    test('opakovaná: nastalý termín čeká na odškrtnutí, opakování jde dál', async () => {
+      const { kod, data } = await noveUpozorneni({ opakovani: 'tydne' });
+      await prihlas(1, kod);
+      const t1 = T0 + 3600e3;
+      assert.deepEqual([data.kdy, data.nevyrizeno], [t1, null]);
+      const stav = async () => { const { data: d } = await volej('GET', `sdilene/${kod}`); return [d.kdy, d.nevyrizeno, d.splneno]; };
+      const op = async (o) => (await volej('POST', `sdilene/${kod}`, o)).status;
+      ted = t1; await api.tik();
+      const [t2] = await stav();
+      assert.ok(t2 > t1);
+      assert.deepEqual(await stav(), [t2, t1, false]);
+      await op({ op: 'upravit', nazev: 'Léky ráno' });
+      assert.deepEqual(await stav(), [t2, t1, false], 'přejmenování nic neodškrtne');
+      assert.equal(await op({ op: 'vyridit', termin: t1 }), 200);
+      assert.deepEqual(await stav(), [t2, null, false]);
+      assert.equal(await op({ op: 'nevyridit', termin: t1 }), 200);
+      assert.deepEqual(await stav(), [t2, t1, false]);
+      // Odškrtnutí předem termín přeskočí a notifikace nepřijde; vrácení ho obnoví.
+      await op({ op: 'vyridit', termin: t2 });
+      const [t3] = await stav();
+      assert.deepEqual(await stav(), [t3, null, false]);
+      zpravy.length = 0;
+      ted = t2; await api.tik();
+      assert.equal(zpravy.length, 0);
+      ted = t2 - 60e3; await op({ op: 'nevyridit', termin: t2 });
+      ted = t2; await api.tik();
+      assert.equal(zpravy.length, 1);
+      assert.deepEqual(await stav(), [t3, t2, false]);
+      for (const termin of [t2 + 60e3, null, 'x', t3 + 1]) assert.equal(await op({ op: 'vyridit', termin }), 400);
+      // Po změně času jde starý nastalý termín pořád odškrtnout.
+      await op({ op: 'upravit', zacatek: t3 + 7200e3 });
+      assert.equal((await stav())[1], t2);
+      assert.equal(await op({ op: 'vyridit', termin: t2 }), 200);
+      assert.equal((await stav())[1], null);
+      await op({ op: 'splnit', splneno: true });
+      assert.equal((await stav())[2], true, 'celé opakování jde pořád ukončit');
+    });
+
+    test('kopie z telefonu: odškrtnutí předem platí i na serveru, přejmenování termín nepřeskočí', async () => {
+      const t1 = T0 + 3600e3; const t2 = T0 + DEN + 2 * 3600e3 - 3600e3 * 2;
+      const posliKopii = (d) => volej('POST', 'sdilene', {
+        typ: 'upozorneni', kod: 'ABCD1234EFGH', telefon: { zarizeni: ID(1), jmeno: 'A', sub: sub(1) },
+        data: { nazev: 'Léky', zacatek: t1, opakovani: 'denne', pasmo: P, splneno: false, ...d },
+      });
+      assert.equal((await posliKopii({ kdy: t1, nevyrizeno: null })).data.kdy, t1);
+      assert.equal((await posliKopii({ kdy: t2, nevyrizeno: null })).data.kdy, t2, 'další den ve stejný místní čas');
+      assert.equal((await posliKopii({ kdy: t1, nevyrizeno: null })).data.kdy, t1, 'vráceno');
+      // Telefon už je na dalším termínu, tik ještě neproběhl.
+      ted = t1 + 1000;
+      await posliKopii({ nazev: 'Léky ráno', kdy: t2, nevyrizeno: t1 });
+      await api.tik();
+      assert.equal(zpravy.length, 1);
+    });
+
     test('trvalý výpadek se po dni přestane zkoušet, splněné hned', async () => {
       const a = await noveUpozorneni();
       const b = await noveUpozorneni();

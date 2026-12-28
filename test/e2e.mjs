@@ -708,6 +708,61 @@ async function udalostiVTelefonu() {
     await cekejNa(async () => [...o.web.uloziste.sdilene.data.values()].map((z) => JSON.parse(z.text)).filter((z) => z.typ === 'upozorneni').map((z) => Boolean(z.skupina)), [true]);
   });
 
+  await krok('klepnutí na notifikaci událost neodškrtne, opakovaná čeká na odškrtnutí v aplikaci', async () => {
+    const f = await o.telefon('G');
+    const oddily = () => f.p.locator('#upozorneni section').evaluateAll((x) => x.map((s) => [s.querySelector('h3').textContent, ...[...s.querySelectorAll('.nazev')].map((n) => n.textContent)]));
+    await f.p.clock.setFixedTime(new Date('2027-01-20T10:00:00+01:00'));
+    await f.p.reload();
+    await f.p.click('[data-zalozka=upozorneni]');
+    await novaUdalost(f.p, 'Léky', '2027-01-20', '20:00', 'denne');
+    await novaUdalost(f.p, 'Zubař', '2027-01-20', '20:30', 'none');
+    await f.p.click('[data-zalozka=seznamy]');
+    await f.p.clock.setFixedTime(new Date('2027-01-20T20:31:00+01:00'));
+    await klepniNaNotifikaci(f.p, '/#upozorneni');
+    await cekejNa(oddily, [['Čas nastal', 'Léky', 'Zubař']]);
+    await f.p.reload();
+    await cekejNa(oddily, [['Čas nastal', 'Léky', 'Zubař']]);
+    assert.equal(await f.p.locator('#upozorneni small').first().textContent(), 'dnes 20:00 · denně · Osobní');
+    await snimek(f.p, '29-cas-nastal');
+    const radekU = (n) => f.p.locator('#upozorneni li').filter({ hasText: n });
+    // Otevření a uložení formuláře nic neodškrtne.
+    await radekU('Léky').locator('button').click();
+    await f.p.fill('dialog [name=nazev]', 'Léky večer');
+    await f.p.click('dialog [type=submit]');
+    await cekejNa(oddily, [['Čas nastal', 'Léky večer', 'Zubař']]);
+    await radekU('Léky').locator('label').click();
+    await cekejNa(oddily, [['Čas nastal', 'Zubař'], ['Zítra', 'Léky večer']]);
+    assert.match(await f.p.textContent('#hlaska span'), /Další termín: zítra 20:00\./);
+    await f.p.click('#hlaska button');
+    await cekejNa(oddily, [['Čas nastal', 'Léky večer', 'Zubař']]);
+    await radekU('Léky').locator('label').click(); await radekU('Zubař').locator('label').click();
+    await cekejNa(oddily, [['Zítra', 'Léky večer']]);
+    // Odškrtnutí předem přeskočí nejbližší termín, opakování končí jen tlačítkem.
+    await radekU('Léky').locator('label').click();
+    await cekejNa(oddily, [['Do týdne', 'Léky večer']]);
+    await radekU('Léky').locator('button').click();
+    await tlacitko(f.p, 'Ukončit opakování').click();
+    await cekejNa(oddily, []);
+    await f.p.click('#hlaska button');
+    await cekejNa(async () => (await udalosti(f.p)).length, 1);
+    await f.ctx.close();
+  });
+
+  await krok('nastalý termín sdílené události odškrtne jeden za všechny', async () => {
+    const [g, i] = [await o.telefon('H'), await o.telefon('I')];
+    await g.p.click('[data-zalozka=upozorneni]');
+    await novaSkupina(g.p, 'Rodina');
+    const kod = await sdilejSkupinu(g.p); await zavri(g.p);
+    await i.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await novaUdalost(g.p, 'Popelnice', zitra, '08:00', 'tydne');
+    await cekejNa(async () => { await probud(i.p); return udalosti(i.p); }, ['Popelnice']);
+    o.posunHodin = 86400e3 * 1.99; await o.web.tik(); o.posunHodin = 0;
+    const nastalo = (t) => t.p.locator('#upozorneni .nastalo .nazev').allTextContents();
+    for (const t of [g, i]) await cekejNa(async () => { await probud(t.p); return nastalo(t); }, ['Popelnice']);
+    await i.p.locator('#upozorneni label').first().click();
+    for (const t of [i, g]) await cekejNa(async () => { await probud(t.p); return [await nastalo(t), await udalosti(t.p)]; }, [[], ['Popelnice']]);
+  });
+
   await krok('změna času u měsíčního na 31. zachová 31.', async () => {
     const f = await o.telefon('F');
     await f.p.clock.setFixedTime(new Date('2027-01-20T10:00:00+01:00'));
@@ -716,6 +771,8 @@ async function udalostiVTelefonu() {
     await novaUdalost(f.p, 'Nájem', '2027-01-31', '08:00', 'mesicne');
     await f.p.clock.setFixedTime(new Date('2027-02-10T10:00:00+01:00'));
     await f.p.reload();
+    await cekejNa(async () => /31\. 1\. 8:00/.test(await f.p.textContent('#upozorneni small')), true, 'lednový čeká na odškrtnutí');
+    await f.p.click('#upozorneni label');
     await cekejNa(async () => /28\. 2\. 8:00/.test(await f.p.textContent('#upozorneni small')), true);
     await f.p.click('#upozorneni li > button');
     await f.p.fill('dialog [name=cas]', '09:30');
@@ -723,6 +780,8 @@ async function udalostiVTelefonu() {
     await cekejNa(async () => /28\. 2\. 9:30/.test(await f.p.textContent('#upozorneni small')), true);
     await f.p.clock.setFixedTime(new Date('2027-03-05T10:00:00+01:00'));
     await f.p.reload();
+    await cekejNa(() => f.p.locator('#upozorneni .nastalo').count(), 1);
+    await f.p.click('#upozorneni label');
     await cekejNa(async () => /31\. 3\. 9:30/.test(await f.p.textContent('#upozorneni small')), true);
     await f.ctx.close();
   });
@@ -917,8 +976,9 @@ async function soubehy() {
     assert.equal(o.naServeru('upozorneni').length, 1);
     await druhe.close();
 
-    // Splněné nesdílené upozornění na serveru nezůstává.
-    await e.p.click('#upozorneni label');
+    // Ukončené nesdílené upozornění na serveru nezůstává.
+    await e.p.click('#upozorneni li > button');
+    await tlacitko(e.p, 'Ukončit opakování').click();
     await cekejNa(async () => o.naServeru('upozorneni').length, 0);
 
     // Zaniklá registrace, kterou nejde obnovit, se ukáže a jde znovu zapnout.
