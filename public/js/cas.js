@@ -61,6 +61,15 @@ export function rozeberOpakovani(o) {
   return { pocet: Number(m[1]), jednotka: m[2], dny };
 }
 
+// Čas o `minut` dřív. Celé dny se odečítají v místním čase, aby „den předem“ bylo
+// ve stejnou hodinu i přes letní čas.
+export function predTerminem(ms, minut, pasmo) {
+  if (minut % 1440) return ms - minut * 60_000;
+  const { r, m, d, h, min } = mistniCas(ms, pasmo);
+  const den = new Date(Date.UTC(r, m - 1, d - minut / 1440));
+  return naMs({ r: den.getUTCFullYear(), m: den.getUTCMonth() + 1, d: den.getUTCDate(), h, min }, pasmo);
+}
+
 // První termín po okamžiku `po`; null, když se událost neopakuje a už byla.
 export function dalsiTermin({ zacatek, opakovani, pasmo }, po) {
   const o = rozeberOpakovani(opakovani);

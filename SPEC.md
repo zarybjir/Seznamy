@@ -16,8 +16,8 @@ poplatku Applu, a push notifikace fungují jen u appky přidané na plochu. Clou
 zdarma server, úložiště i plánovač po minutě; limity jsou denní a obnovují se.
 
 Omezení, se kterými se počítá:
-- Zdarma je 100 000 požadavků denně. Otevřená appka se ptá každých 15 sekund, takže dva
-  telefony mají velkou rezervu.
+- Zdarma je 100 000 požadavků denně. Otevřená appka drží živé spojení a ptá se jen
+  jednou za minutu, bez něj každých 15 sekund, takže dva telefony mají velkou rezervu.
 - Push na iPhonu funguje až po přidání na plochu a po udělení svolení.
 
 ## Data
@@ -35,12 +35,16 @@ Tvary:
 
 ```
 Skupina   { id, nazev, druh: seznam|upozorneni, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
-Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno }
-Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno }
+Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno,
+            obchody: [{ id, nazev, poradi: [regál] }], vazby: [[název bez háčků, regál]], obchod (jen v telefonu) }
+Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno, kdo, splnil }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
-            nevyrizeno (ms)|null, sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
+            nevyrizeno (ms)|null, odlozeno (ms)|null, pripomenuto (ms), predem: [10|60|1440|10080],
+            znovu: 0|10|30|60|180, poznamka, kdo, splnil, splnilKdy, sdilenyKod|null, pushKod|null, synchr, splneno, zmeneno }
 ```
+
+`cekajici` (jen v telefonu) je fronta změn sdílených záznamů, které server ještě nepotvrdil.
 
 `historie` (jen v telefonu) drží dřív přidané položky pro našeptávání:
 `{ seznam, nazev, mnozstvi, jednotka, pocet, naposled }`, nejvýš 400.
@@ -52,7 +56,9 @@ skupiny teprve odchází, `prevest` je kód z doby před skupinami, který na p�
 
 `zacatek` je první zadaný termín, další se vždy počítají od něj v pásmu `pasmo`.
 `odeslano` je termín, ke kterému už notifikace odešla. `nevyrizeno` je poslední nastalý
-termín opakované události, který nikdo neodškrtl. `pushKod` je kód kopie
+termín opakované události, který nikdo neodškrtl, `odlozeno` čas, na který ho někdo odložil.
+`pripomenuto` je okamžik, do kterého jsou připomenutí na serveru vyřízená; `predem` a `znovu`
+jsou minuty. `kdo` má věc vyřídit, `splnil` ji odškrtl; obojí je název telefonu. `pushKod` je kód kopie
 nesdíleného upozornění na serveru, `synchr` je její poslední odeslaná verze.
 
 Citlivost: nic citlivého, ale kód skupiny je jediné heslo — kdo ho má, vidí i mění.
@@ -69,7 +75,12 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Seznam i událost jde přesunout do jiné skupiny téhož druhu. Smazání ve sdílené skupině platí pro
   všechny, opuštění skupiny jen pro daný telefon.
 - Seznamy: víc seznamů vedle sebe, v seznamu položky s množstvím a jednotkou.
-- Položky se samy řadí do regálů v pořadí z Kuchapky.
+- Položky se samy řadí do regálů v pořadí z Kuchapky. Položku jde zařadit do jiného regálu;
+  platí to pro její název, tedy i příště. Seznam může mít až 10 obchodů s vlastním pořadím
+  regálů. Obchody jsou společné, který platí, si volí každý telefon sám.
+- Sdílený seznam jde měnit i bez připojení. Změny jsou hned vidět a odejdou samy.
+- Ve sdílené skupině jde u položky a události určit, kdo ji vyřídí. U odškrtnuté je vidět, kdo ji odškrtl.
+- Změna od druhého telefonu se v otevřené appce ukáže hned.
 - Přidává se jedním polem, množství se přečte z textu („2 l mléko“).
 - Pod polem jsou návrhy: bez textu položky, které se v seznamu opakují a teď na něm nejsou,
   při psaní i běžné zboží. Návrh přidá přesně to, co je na něm napsané.
@@ -80,6 +91,10 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   i odkládá jednorázová událost, jejíž čas už nastal.
 - Událost, jejíž čas nastal, zůstane v oddílu Čas nastal, dokud ji někdo v aplikaci neodškrtne.
   Klepnutí na notifikaci jen otevře aplikaci. U opakované se odškrtne jeden termín.
+- Událost jde připomenout i předem (10 minut, hodinu, den, týden; víc najednou) a opakovaně,
+  dokud ji někdo neodškrtne (po 10 nebo 30 minutách, po 1 nebo 3 hodinách, nejdéle týden).
+- U opakované události jde odložit jediný termín, nastalý i nadcházející, nejdál těsně před další termín.
+- Událost může mít poznámku; je vidět v seznamu a přijde i v notifikaci.
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
   škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
@@ -92,7 +107,7 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   1. přijde sdílená skupina nebo v ní někdo založí seznam či událost (odesílá se hned, bez plánovače),
   2. nastal čas upozornění (odesílá `/api/tik`),
   3. někdo jiný přidal položku do sdíleného seznamu (odesílá se hned, položky od téhož telefonu z 10 minut se skládají do jedné zprávy).
-- Instalovatelná na plochu, funguje offline (kromě sdílených dat).
+- Instalovatelná na plochu, funguje offline. Sdílená data ukazuje v posledním načteném stavu.
 
 ## Mimo rozsah
 
@@ -114,13 +129,16 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 
 ## Okrajové případy
 
-- Výpadek sítě: lokální data fungují dál, sdílená ukážou hlášku, ne prázdný seznam.
+- Výpadek sítě: lokální data fungují dál, u sdílených je vidět poslední stav a počet čekajících změn.
 - Nový seznam nebo událost ve sdílené skupině bez připojení: v telefonu je hned, na server odejde později.
-- Dva telefony mění totéž: zápis je read-modify-write, vyhrává poslední. Pro rodinný seznam stačí.
+- Dva telefony mění totéž: vyhrává změna, která na server dorazí později. Pro rodinný seznam stačí.
+- Změna bez připojení u věci, kterou mezitím někdo smazal: odškrtnutí se tiše zahodí, jiná úprava se ohlásí.
+- Ztracená odpověď serveru: změna se pošle znovu a nic nezdvojí.
 - Odmítnuté svolení k notifikacím: appka funguje, jen upozorní v UI, že push nejde.
 - Telefon odhlášený z pushe (vypršelá registrace): server ji po chybě 410 smaže.
 - Výpadek push služby: další pokusy po 1, 2, 4… minutách, nejdéle den a jen pro telefony, kam zpráva nedošla.
-- Zavření appky uprostřed odesílání: neodeslané změny sdíleného seznamu odejdou po dalším otevření.
+- Zavření appky uprostřed odesílání: neodeslané změny odejdou po dalším otevření.
+- Výpadek plánovače: z několika zmeškaných připomenutí téže události přijde jen to nejdůležitější.
 - Letní čas: opakování se počítá z místního času, ne přičítáním 24 hodin.
 - Měsíční upozornění na 31.: v kratším měsíci připadne na jeho poslední den, pak zase na 31.
 - Upozornění v minulosti (telefon byl offline): doručí se při nejbližším tiku, ne několikrát.
@@ -199,11 +217,21 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   Odškrtnutí splní jen jeden termín (i předem), celé opakování ukončuje tlačítko ve formuláři.
   Nahrazuje rozhodnutí z 2026-12-23, podle kterého odškrtnutí opakování ukončilo.
 
+- 2026-12-28: Změny sdílených záznamů se bez připojení neodmítají, čekají ve frontě v telefonu.
+  Důvod: zadání; v obchodě se slabým signálem nešlo odškrtávat. Posílají se jednotlivé změny
+  v pořadí, takže se sloučí se změnami z druhého telefonu.
+- 2026-12-28: Živé spojení (WebSocket, `/api/zive`) jen ohlásí, že se skupina změnila; data si
+  telefon načte stejně jako dřív. Důvod: bez spojení vše funguje dál a pravidla jsou jen na
+  jednom místě. Durable Object při otevřeném spojení usíná, takže se nečerpá denní limit.
+- 2026-12-28: „Vyřídí“ nabízí názvy telefonů, ne lidi. Důvod: appka nemá účty. Notifikace
+  chodí dál všem ve skupině.
+- 2026-12-28: Připomínání do odškrtnutí končí po týdnu. Důvod: zapomenutá událost by se
+  připomínala navždy.
+- 2026-12-28: Zálohování do souboru se zatím nedělá. Důvod: ze seznamu návrhů nebylo vybrané.
+
 ## Později
 
-- Ruční přeřazení položky do jiného regálu a vlastní pořadí regálů.
-- Změny položek sdíleného seznamu bez připojení (teď se odmítnou s hláškou).
+- Záloha nesdílených dat do souboru a obnova v novém telefonu.
 - Widget na plochu iPhonu nad sdíleným seznamem.
 - Tlačítko v Kuchapce, které pošle označené suroviny do seznamu.
 - Další typy seznamů (úkoly, balicí seznam).
-- Předstih upozornění („10 minut předem“).

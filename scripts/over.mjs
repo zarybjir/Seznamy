@@ -37,6 +37,18 @@ try {
   assert.equal((await volej('GET', 'sdilene/000000000000')).status, 404);
   ok('seznam a souběžné zápisy');
 
+  // Živé spojení: změna přijde hned. Skupina se nezakládá, protože smazat by nešla.
+  const ws = new WebSocket(`${adresa.replace(/^http/, 'ws')}/api/zive?kody=${kod}`);
+  const zprava = () => new Promise((r, x) => { ws.onmessage = (e) => r(e.data); ws.onerror = x; setTimeout(x, 10_000, new Error('živé spojení se neozvalo')); });
+  const pong = zprava();
+  ws.onopen = () => ws.send('ping');
+  assert.equal(await pong, 'pong');
+  const zmena = zprava();
+  await volej('POST', `sdilene/${kod}`, { op: 'prejmenovat', nazev: 'Zkouška nasazení 2', od: { id: 'zkouska01', jmeno: 'x' } });
+  assert.deepEqual(JSON.parse(await zmena), { kod, od: 'zkouska01' });
+  ws.close();
+  ok('živé spojení');
+
   const u = await volej('POST', 'sdilene', { typ: 'upozorneni', data: { nazev: 'Zkouška nasazení', zacatek: Date.now(), opakovani: 'none', pasmo: 'Europe/Prague' } });
   kody.push(u.kod);
   const od = Date.now();

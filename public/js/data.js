@@ -1,6 +1,6 @@
 // Data v telefonu, sdílené změny a synchronizace upozornění se serverem.
 import { volej } from './api.js';
-import { BARVY, Chyba, LIMITY, novyKod, posunTermin, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
+import { BARVY, Chyba, LIMITY, novyKod, posunTermin, ZNOVU_NEJDELE, proved, seznam as overSeznam, skupina as overSkupinu, upozorneni as overUpozorneni } from './model.js';
 
 const cti = (k, vychozi) => {
   try { return JSON.parse(localStorage.getItem(`seznamy_${k}`)) ?? vychozi; } catch { return vychozi; }
@@ -33,6 +33,7 @@ function nactiVse() {
   // Kódy, které se mají na serveru smazat nebo odhlásit, až bude připojení.
   stav.uklid = cti('uklid', []);
   // Změny sdílených záznamů, které server ještě nepotvrdil: { uid, kod, typ, id, op }.
+  // Čekají i přes zavření aplikace a odcházejí v pořadí, v jakém vznikly.
   stav.cekajici = cti('cekajici', []);
   // Dřív přidané položky pro našeptávání: { seznam, nazev, mnozstvi, jednotka, pocet, naposled }.
   stav.historie = cti('historie', []);
@@ -172,11 +173,14 @@ function oznacPotiz(typ, id, e) {
 
 const neprevedena = () => new Chyba('Skupina se zatím nepřipravila na serveru. Není připojení.', 0);
 
+// Změna je hned vidět a na server odchází na pozadí. Bez připojení počká. Neplatný vstup
+// skončí chybou tady, odmítnutí serverem ohlásí `nahlas`.
 export async function zmen(typ, id, op) {
   const z = najdi(typ, id);
   if (!z) return;
   if (typ === 'skupina' && z.prevest) throw neprevedena();
-  const vysledek = proved(typ, zobrazeny(typ, z), op, Date.now()); // neplatný vstup skončí tady
+  if (op.op === 'splnit' || op.op === 'vyridit') op = { ...op, jmeno: stav.nastaveni.jmeno };
+  const vysledek = proved(typ, zobrazeny(typ, z), op, Date.now());
   if (!z.sdilenyKod) {
     Object.assign(z, vysledek);
     z.odesilani?.ops.push(op);
@@ -184,54 +188,52 @@ export async function zmen(typ, id, op) {
     if (typ === 'upozorneni') synchronizuj();
     return;
   }
-  const zmena = { uid: noveId(), kod: z.sdilenyKod, typ, id, op };
-  stav.cekajici.push(zmena);
+  stav.cekajici.push({ uid: noveId(), kod: z.sdilenyKod, typ, id, op });
   uloz();
-  await odesli(zmena);
+  odesliZmeny(z.sdilenyKod).catch(() => {}); // zůstala ve frontě
 }
 
 const prechodna = (e) => e.sit || e.status >= 500 || e.status === 409;
 
-async function odesliZmenu({ uid, kod, typ, id, op, trvala }) {
-  let nechat = false;
-  try {
+// Odešle čekající změny jednoho záznamu, jednu po druhé. Výpadek frontu zastaví a skončí
+// chybou. Zámek hlídá, aby dvě okna neposílala tutéž změnu.
+const odesliZmeny = (kod) => poRade(kod, () => zamek(`seznamy-zmeny-${kod}`, async () => {
+  for (;;) {
+    const zmena = stav.cekajici.find((x) => x.kod === kod);
+    if (!zmena) return;
+    const { uid, typ, id, op } = zmena;
     const { zarizeni, jmeno } = stav.nastaveni;
-    prijmi(typ, id, kod, await volej('POST', `sdilene/${kod}`, { ...op, od: { id: zarizeni, jmeno } }));
-  } catch (e) {
-    if (e.sit) oznacPotiz(typ, id, e);
-    nechat = trvala && prechodna(e);
-    throw e;
-  } finally {
-    if (!nechat) stav.cekajici = stav.cekajici.filter((x) => x.uid !== uid);
-    uloz();
-  }
-}
-
-// Změna se bez připojení odmítne a vrátí. Výjimkou je `trvala`: vznikla v záznamu
-// dřív, než byl na serveru, telefon ji už ukázal jako uloženou, a proto čeká na spojení.
-async function odesli(zmena) {
-  const { uid, kod, trvala } = zmena;
-  const ceka = (x) => stav.cekajici.some((y) => y.uid === x.uid);
-  try {
-    await poRade(kod, async () => {
-      try {
-        for (const x of stav.cekajici.filter((y) => y.trvala && y.kod === kod && y.uid !== uid && !trvala)) {
-          if (ceka(x)) await odesliZmenu(x).catch((e) => { if (prechodna(e)) throw e; nahlas(e); });
-        }
-      } catch (e) {
-        stav.cekajici = stav.cekajici.filter((x) => x.uid !== uid);
+    let odmitnuto = null;
+    try {
+      prijmi(typ, id, kod, await volej('POST', `sdilene/${kod}`, { ...op, od: { id: zarizeni, jmeno } }));
+    } catch (e) {
+      const ve = stav.cekajici.find((x) => x.uid === uid);
+      // Chyba serveru, která se drží jediné změny, nesmí frontu zastavit navždy.
+      if (ve && e.status === 500) ve.selhani = (ve.selhani ?? 0) + 1;
+      if (prechodna(e) && !(ve?.selhani >= 10)) {
+        oznacPotiz(typ, id, e);
         uloz();
         throw e;
       }
-      if (!trvala || ceka(zmena)) await odesliZmenu(zmena);
-    });
-  } catch (e) {
-    throw Object.assign(new Chyba(e.sit ? 'Změna se neuložila. Není připojení.' : `Změna se neuložila. ${e.message}`, e.status), { sit: e.sit });
+      odmitnuto = e;
+    }
+    stav.cekajici = stav.cekajici.filter((x) => x.uid !== uid);
+    uloz();
+    if (odmitnuto) ohlasOdmitnuti(op, odmitnuto);
   }
+}));
+
+// Odškrtnutí nebo smazání něčeho, co mezitím smazal někdo jiný, nikomu nechybí.
+function ohlasOdmitnuti(op, e) {
+  if (e.status === 404 && ['splnit', 'vyridit', 'smazat', 'vyprazdnit'].includes(op.op)) return;
+  nahlas(new Chyba(`${op.op === 'pridat' ? `„${op.polozka.nazev}“ se nepřidalo.` : 'Změna se neuložila.'} ${e.message}`));
 }
 
-// Po spuštění: změny, které nestihly odejít před zavřením aplikace. Trvalé posílá synchronizace.
-export const dokonciZmeny = () => Promise.all(stav.cekajici.filter((x) => !x.trvala).map(odesli));
+// Kolik změn ve skupině čeká na připojení.
+export function cekaZmen(g) {
+  const kody = new Set([g.sdilenyKod, ...clenove(g.id).map(({ z }) => z.sdilenyKod)].filter(Boolean));
+  return stav.cekajici.filter((x) => kody.has(x.kod)).length;
+}
 
 // Obsah skupiny ze serveru: nové záznamy přibudou, smazané zmizí.
 function prijmiSkupinu(g, { data, telefony, obsah }) {
@@ -262,6 +264,8 @@ export async function obnov(id) {
     } catch (e) { oznacPotiz('skupina', id, e); }
   });
   uloz();
+  // Server zase odpovídá, takže není proč čekat na další pokus.
+  if (stav.cekajici.length && !najdi('skupina', id)?.potiz) synchronizuj();
   // Skupina z doby před barvami: barva se uloží na server, aby ji měly všechny telefony stejnou.
   const g = bezBarvy && najdi('skupina', id);
   if (g) zmen('skupina', id, { op: 'barva', barva: g.barva, jenNova: true }).catch((e) => console.warn(e.message));
@@ -292,6 +296,12 @@ export function vyberSeznam(id) {
   g.aktivni = id;
   stav.nastaveni.skupina = g.id;
   uloz();
+}
+
+// Podle kterého obchodu se řadí regály, si volí každý telefon sám.
+export function vyberObchod(id, obchod) {
+  const s = najdi('seznam', id);
+  if (s) { s.obchod = obchod; uloz(); }
 }
 
 function overMisto(skupina, pridat = 1) {
@@ -330,6 +340,7 @@ export function odeber(typ, id) {
   if (!z) return;
   stav.uklid.push(...naServeru(z));
   if (z.pushKod) stav.uklid.push({ kod: z.pushKod, akce: 'smazat' });
+  stav.cekajici = stav.cekajici.filter((x) => x.kod !== z.sdilenyKod);
   stav[KLICE[typ]] = kolekce(typ).filter((x) => x.id !== id);
   uloz();
   synchronizuj();
@@ -403,8 +414,7 @@ function presunNaServeru(typ, id, cil) {
 // Ze sdílené skupiny do nesdílené: na serveru se záznam smaže a dál žije jen tady.
 async function vezmiZeServeru(typ, id, cil) {
   const { sdilenyKod: kod, skupina } = najdi(typ, id);
-  for (const zmena of stav.cekajici.filter((x) => x.trvala && x.kod === kod)) await odesli(zmena);
-  await poRade(kod, () => {}); // rozdělané změny se nejdřív uloží
+  await odesliZmeny(kod); // rozdělané změny se nejdřív uloží
   await obnov(skupina);
   if (najdi('skupina', skupina)?.potiz) throw new Chyba('Není připojení k serveru.', 503);
   let z = najdi(typ, id);
@@ -441,7 +451,7 @@ export async function sdilejSkupinu(id) {
     if (!g) return; // mezitím smazáno
     const mezitim = [
       g.nazev !== nazev && { op: 'prejmenovat', nazev: g.nazev }, g.barva !== barva && { op: 'barva', barva: g.barva },
-    ].filter(Boolean).map((op) => ({ uid: noveId(), kod, typ: 'skupina', id, op, trvala: true }));
+    ].filter(Boolean).map((op) => ({ uid: noveId(), kod, typ: 'skupina', id, op }));
     Object.assign(g, { nazev, barva, sdilenyKod: kod, zmeneno: data.zmeneno, nacteno: Date.now() });
     stav.cekajici.push(...mezitim);
     for (const { typ, z } of clenove(id)) if (typ === 'upozorneni') oznacProbehlou(z);
@@ -519,9 +529,11 @@ export function posunProsla() {
   if (zmena) uloz();
 }
 
-// Potřebuje nesdílené upozornění na serveru kopii? Hotové a den staré už ne.
+// Potřebuje nesdílené upozornění na serveru kopii? Hotové a den staré už ne, když se
+// nepřipomíná do odškrtnutí.
 const potrebujeServer = (u) => !u.splneno
-  && (u.opakovani !== 'none' || (u.kdy > Date.now() - 86400_000 && u.odeslano !== u.kdy));
+  && (u.opakovani !== 'none' || (u.kdy > Date.now() - 86400_000 && u.odeslano !== u.kdy)
+    || (u.znovu && u.kdy > Date.now() - ZNOVU_NEJDELE));
 const mistni = (u) => !u.sdilenyKod && !jeSdilena(skupinaZaznamu(u));
 const neodeslane = (u) => mistni(u) && potrebujeServer(u) && (!u.pushKod || u.synchr !== u.zmeneno);
 const prebytecna = (u) => mistni(u) && u.pushKod && !potrebujeServer(u);
@@ -530,19 +542,21 @@ const kodyTelefonu = () => [...stav.skupiny.map(kodSkupiny), ...stav.upozorneni.
   .filter(Boolean).sort();
 const otisk = () => JSON.stringify([stav.nastaveni.sub?.endpoint, stav.nastaveni.jmeno, kodyTelefonu()]);
 
+export const sdileneKody = () => stav.skupiny.map((g) => g.sdilenyKod).filter(Boolean);
 export const jePrihlaseno = () => stav.nastaveni.prihlaseno === otisk();
 // Seznam nebo událost, které do sdílené skupiny ještě neodešly.
 export const cekaNaOdeslani = (z) => !z.sdilenyKod && jeSdilena(skupinaZaznamu(z));
 export const cekaNaServer = (u) => neodeslane(u) || !jePrihlaseno();
 const nedokonceno = () => stav.uklid.length > 0 || stav.skupiny.some((g) => g.prevest || nerozdelena(g))
-  || stav.cekajici.some((x) => x.trvala) || [...stav.seznamy, ...stav.upozorneni].some(cekaNaOdeslani)
+  || stav.cekajici.length > 0 || [...stav.seznamy, ...stav.upozorneni].some(cekaNaOdeslani)
   || (stav.nastaveni.push && stav.nastaveni.sub && (stav.upozorneni.some((u) => neodeslane(u) || prebytecna(u)) || !jePrihlaseno()));
 
 // Zámek platí napříč okny (aplikace na ploše a panel v Chromu mají společná data).
-function podZamkem(f) {
+function zamek(nazev, f) {
   const prace = async () => { nactiVse(); await f(); };
-  return navigator.locks ? navigator.locks.request('seznamy-sync', prace) : prace();
+  return navigator.locks ? navigator.locks.request(nazev, prace) : prace();
 }
+const podZamkem = (f) => zamek('seznamy-sync', f);
 
 let bezi = null;
 let znovu = false;
@@ -635,6 +649,8 @@ async function rozdelSkupiny() {
   }
 }
 
+const POLE_UDALOSTI = ['zacatek', 'opakovani', 'pasmo', 'splneno', 'odeslano', 'kdy', 'nevyrizeno', 'odlozeno', 'predem', 'znovu', 'poznamka', 'kdo', 'splnil'];
+
 // Odešle do sdílené skupiny seznam nebo událost, které v ní vznikly v telefonu.
 // Kód i obsah se uloží před prvním pokusem, takže opakování nevytvoří druhý záznam,
 // a změny provedené mezitím se pošlou až po něm.
@@ -643,10 +659,10 @@ async function odesliZaznam(typ, id) {
   const g = z && skupinaZaznamu(z);
   if (!g?.sdilenyKod || z.sdilenyKod) return;
   if (!z.odesilani) {
-    const { nazev, polozky, zacatek, opakovani, pasmo, splneno, odeslano, kdy, nevyrizeno } = structuredClone(z);
+    const { nazev, polozky, obchody, vazby, ...u } = structuredClone(z);
     z.odesilani = {
       kod: novyKod(crypto.getRandomValues(new Uint8Array(12))), ops: [],
-      data: typ === 'seznam' ? { nazev, polozky } : { nazev, zacatek, opakovani, pasmo, splneno, odeslano, kdy, nevyrizeno },
+      data: typ === 'seznam' ? { nazev, polozky, obchody, vazby } : { nazev, ...Object.fromEntries(POLE_UDALOSTI.map((k) => [k, u[k]])) },
     };
     uloz();
   }
@@ -658,7 +674,7 @@ async function odesliZaznam(typ, id) {
     });
     z = najdi(typ, id);
     if (z?.odesilani?.kod !== kod) return; // mezitím smazáno nebo přesunuto, uklidí se zvlášť
-    const zmeny = z.odesilani.ops.map((op) => ({ uid: noveId(), kod, typ, id, op, trvala: true }));
+    const zmeny = z.odesilani.ops.map((op) => ({ uid: noveId(), kod, typ, id, op }));
     for (const k of ['odesilani', 'odmitnuto']) delete z[k];
     Object.assign(z, odpoved.data, { sdilenyKod: kod });
     if (typ === 'upozorneni') z.pushKod = null;
@@ -680,9 +696,7 @@ async function jednaSynchronizace() {
       }
     }
   }
-  for (const zmena of stav.cekajici.filter((x) => x.trvala)) {
-    try { await odesli(zmena); } catch (e) { if (prechodna(e)) throw e; nahlas(e); }
-  }
+  for (const kod of new Set(stav.cekajici.map((x) => x.kod))) await odesliZmeny(kod);
   await ukliz();
   if (!stav.nastaveni.push || !stav.nastaveni.sub) return;
   const telefon = () => {

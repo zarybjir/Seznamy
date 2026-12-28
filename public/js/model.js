@@ -1,9 +1,10 @@
 // Pravidla pro data a jejich změny. Stejný kód běží v telefonu i na serveru,
 // takže obě strany dojdou ke stejnému výsledku.
-import { dalsiTermin, platnePasmo, rozeberOpakovani } from './cas.js';
+import { dalsiTermin, platnePasmo, predTerminem, rozeberOpakovani } from './cas.js';
+import { klicNazvu, PORADI, uplnePoradi } from './sekce.js';
 
 export const LIMITY = {
-  nazev: 100, poznamka: 100, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
+  nazev: 100, poznamka: 100, poznamkaU: 500, jmeno: 40, obchodu: 10, vazeb: 300, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
 };
 export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
 export const OPAKOVANI = {
@@ -13,6 +14,9 @@ export const OPAKOVANI = {
 // Barvy skupin; ukládá se pořadí, odstíny pro světlý a tmavý režim jsou ve style.css.
 export const BARVY = ['Modrá', 'Zelená', 'Fialová', 'Oranžová', 'Tyrkysová', 'Růžová', 'Okrová', 'Šedá'];
 export const DRUHY = ['seznam', 'upozorneni'];
+// Připomenutí předem a opakované připomínání do odškrtnutí, v minutách.
+export const PREDEM = { 10: '10 minut', 60: '1 hodina', 1440: '1 den', 10080: '1 týden' };
+export const ZNOVU = { 0: 'Jen jednou', 10: 'Každých 10 minut', 30: 'Každých 30 minut', 60: 'Každou hodinu', 180: 'Každé 3 hodiny' };
 export const DNY = ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'];
 export const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
@@ -27,6 +31,8 @@ export function popisOpakovani(o) {
 
 // Jak dlouho zpět se právě zadaný čas ještě bere jako „teď“, ne jako minulost.
 const TOLERANCE = 10 * 60_000;
+// Zapomenutá událost se připomíná nejdéle týden.
+export const ZNOVU_NEJDELE = 7 * 86400_000;
 
 export class Chyba extends Error {
   constructor(zprava, status = 400) {
@@ -44,6 +50,19 @@ export function text(v, max, co) {
   if (t.length > max) throw new Chyba(`${co}: nejvýš ${max} znaků.`);
   return t;
 }
+
+// Víceřádkový nepovinný text.
+function poznamkaU(v) {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') throw new Chyba('Poznámka: chybí text.');
+  const t = v.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n]+/gu, ' ').trim();
+  if (t.length > LIMITY.poznamkaU) throw new Chyba(`Poznámka: nejvýš ${LIMITY.poznamkaU} znaků.`);
+  return t;
+}
+
+const jmeno = (v) => (v ? text(v, LIMITY.jmeno, 'Jméno') : '');
+// Kdo změnu udělal: `jmeno` posílá telefon v ní, starší verze jen v `od`.
+const jmenoZe = (op) => jmeno(op.jmeno ?? op.od?.jmeno);
 
 export function klic(v) {
   if (typeof v !== 'string' || !/^[a-z0-9]{8,40}$/.test(v)) throw new Chyba('Neplatné označení záznamu.');
@@ -77,7 +96,20 @@ export function polozka(v) {
     jednotka: v.jednotka ? text(v.jednotka, LIMITY.jednotka, 'Jednotka') : '',
     poznamka: v.poznamka ? text(v.poznamka, LIMITY.poznamka, 'Poznámka') : '',
     splneno: v.splneno === true,
+    kdo: jmeno(v.kdo), // kdo to vyřídí
+    splnil: v.splneno === true ? jmeno(v.splnil) : '',
   };
+}
+
+// Obchod je pojmenované pořadí regálů.
+function obchod(v) {
+  if (!jeObjekt(v) || !Array.isArray(v.poradi) || v.poradi.length > 50) throw new Chyba('Neplatný obchod.');
+  return { id: klic(v.id), nazev: text(v.nazev, 40, 'Název obchodu'), poradi: uplnePoradi(v.poradi) };
+}
+
+function vazba([nazev, sekce]) {
+  if (!PORADI.includes(sekce)) throw new Chyba('Neplatný regál.');
+  return [klicNazvu(text(nazev, LIMITY.nazev, 'Název')), sekce];
 }
 
 export function seznam(v, ted) {
@@ -86,7 +118,12 @@ export function seznam(v, ted) {
   if (v.polozky.length > LIMITY.polozek) throw new Chyba(`Seznam má nejvýš ${LIMITY.polozek} položek.`);
   const polozky = v.polozky.map(polozka);
   if (new Set(polozky.map((p) => p.key)).size !== polozky.length) throw new Chyba('Položky se opakují.');
-  return { typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, zmeneno: ted };
+  const [obchody, vazby] = [v.obchody ?? [], v.vazby ?? []];
+  if (!Array.isArray(obchody) || obchody.length > LIMITY.obchodu) throw new Chyba('Neplatné obchody.');
+  if (!Array.isArray(vazby) || vazby.length > LIMITY.vazeb || !vazby.every(Array.isArray)) throw new Chyba('Neplatné regály.');
+  return {
+    typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, obchody: obchody.map(obchod), vazby: vazby.map(vazba), zmeneno: ted,
+  };
 }
 
 // Skupina patří buď seznamům, nebo událostem (`druh`) a drží odkazy na ně. Ty zůstávají
@@ -116,27 +153,68 @@ function prvniTermin(c, ted) {
   return dalsiTermin(c, c.opakovani === 'none' || c.zacatek > ted - TOLERANCE ? c.zacatek - 1 : ted);
 }
 
+function predem(v) {
+  if (!Array.isArray(v) || !v.every((m) => typeof m === 'number' && Object.hasOwn(PREDEM, m))) throw new Chyba('Neplatné připomenutí předem.');
+  return [...new Set(v)].sort((a, b) => a - b);
+}
+function znovu(v) {
+  if (typeof v !== 'number' || !Object.hasOwn(ZNOVU, v)) throw new Chyba('Neplatné opakované připomínání.');
+  return v;
+}
+const jeCas = (v) => Number.isSafeInteger(v) && v > 0;
+
 // odeslano = termín, ke kterému už odešla notifikace. Brání dvojímu doručení.
 // nevyrizeno = poslední nastalý termín opakované události, který nikdo neodškrtl.
+// odlozeno = kdy se má připomenout `nevyrizeno`, když ho někdo odložil. Odložit jde i termín,
+// který teprve přijde; `kdy` pak už ukazuje na ten za ním.
+// pripomenuto = okamžik, do kterého jsou připomenutí (kromě samotného termínu) vyřízená.
 export function upozorneni(v, ted) {
   if (!jeObjekt(v)) throw new Chyba('Neplatná událost.');
   const c = casovaCast(v);
   return {
     nazev: text(v.nazev, LIMITY.nazev, 'Název'),
     ...c, kdy: prvniTermin(c, ted), splneno: v.splneno === true, odeslano: null, zmeneno: ted,
-    nevyrizeno: c.opakovani !== 'none' && Number.isSafeInteger(v.nevyrizeno) && v.nevyrizeno <= ted ? v.nevyrizeno : null,
+    ...nedoreseny(c, v, ted), pripomenuto: ted,
+    predem: predem(v.predem ?? []), znovu: znovu(v.znovu ?? 0), poznamka: poznamkaU(v.poznamka), kdo: jmeno(v.kdo), splnil: jmeno(v.splnil),
   };
+}
+
+// Nevyřízený termín a jeho odložení ze záznamu, který poslal telefon.
+function nedoreseny(c, { nevyrizeno, odlozeno }, ted) {
+  const odklad = jeCas(nevyrizeno) && jeCas(odlozeno) && odlozeno > nevyrizeno ? odlozeno : null;
+  return c.opakovani !== 'none' && jeCas(nevyrizeno) && (nevyrizeno <= ted || odklad) ? { nevyrizeno, odlozeno: odklad } : { nevyrizeno: null, odlozeno: null };
+}
+
+// Kdy má odejít další zpráva; null, když žádná. Vlastní termín platí, dokud neodejde,
+// ostatní připomenutí jen po `pripomenuto`, aby po výpadku nepřišla všechna najednou.
+export function pristiZprava(u) {
+  if (u.splneno) return null;
+  const po = u.pripomenuto ?? 0;
+  const casy = [];
+  if (u.odeslano !== u.kdy) casy.push(u.kdy, ...(u.predem ?? []).map((m) => predTerminem(u.kdy, m, u.pasmo)).filter((t) => t > po));
+  const nastal = u.opakovani === 'none' ? u.odeslano === u.kdy && u.kdy : u.nevyrizeno;
+  if (nastal) {
+    const od = u.odlozeno ?? nastal;
+    if (u.odlozeno > po) casy.push(od);
+    else if (u.znovu) {
+      const krok = u.znovu * 60_000;
+      const t = od + (Math.floor((Math.max(po, od) - od) / krok) + 1) * krok;
+      if (t <= od + ZNOVU_NEJDELE) casy.push(t);
+    }
+  }
+  return casy.length ? Math.min(...casy) : null;
 }
 
 // Opakovaná událost jde po nastalém termínu na další, ten nastalý ale čeká na odškrtnutí.
 export function posunTermin(u, ted) {
-  while (u.kdy <= ted) Object.assign(u, { nevyrizeno: u.kdy, kdy: dalsiTermin(u, u.kdy) });
+  while (u.kdy <= ted) Object.assign(u, { nevyrizeno: u.kdy, odlozeno: null, kdy: dalsiTermin(u, u.kdy) });
 }
 
-// Termín, který už nastal a není odškrtnutý; jinak null.
-export function nastalyTermin(u, ted) {
-  if (u.splneno) return null;
-  return u.kdy <= ted ? u.kdy : (u.opakovani !== 'none' && u.nevyrizeno) || null;
+// Termín, který je na řadě: nastalý, odložený, nebo nejbližší příští. `termin` ho označuje,
+// `cas` je okamžik, na který se čeká.
+export function naRade(u, ted) {
+  if (u.opakovani === 'none' || u.kdy <= ted || !u.nevyrizeno) return { termin: u.kdy, cas: u.kdy, nastal: !u.splneno && u.kdy <= ted, odlozen: false };
+  return { termin: u.nevyrizeno, cas: u.odlozeno ?? u.nevyrizeno, nastal: !u.splneno && !(u.odlozeno > ted), odlozen: Boolean(u.odlozeno) };
 }
 
 // Patří čas mezi termíny události? Chrání před posunutím na čas, který v opakování není.
@@ -144,6 +222,18 @@ const jeTermin = (u, t) => Number.isSafeInteger(t) && u.opakovani !== 'none' && 
 // Budoucí termín podle telefonu: některý mohl být odškrtnutý předem.
 export function prevezmiKdy(u, kdy, ted) {
   if (kdy > ted && jeTermin(u, kdy)) u.kdy = kdy;
+}
+
+// Co se s termíny opakované události stalo v telefonu. Server je mezitím mohl posunout:
+// co ještě neodeslal nebo o čem telefon neví, zůstává.
+export function prevezmiPrubeh(u, telefon, ted) {
+  if (!jeTermin(u, telefon.kdy)) return;
+  const { nevyrizeno, odlozeno } = nedoreseny(u, telefon, ted);
+  if (u.kdy <= ted && u.kdy === nevyrizeno && !odlozeno) return;
+  const puvodni = u.kdy;
+  prevezmiKdy(u, telefon.kdy, ted);
+  if (u.kdy !== puvodni) u.pripomenuto = ted;
+  if (!(u.nevyrizeno >= telefon.kdy)) Object.assign(u, { nevyrizeno, odlozeno });
 }
 
 function najdi(s, key) {
@@ -163,9 +253,12 @@ const OPERACE_SEZNAM = {
   },
   upravit(s, op) {
     const p = najdi(s, op.key);
-    Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka, poznamka: op.poznamka ?? p.poznamka }));
+    Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka, poznamka: op.poznamka ?? p.poznamka, kdo: op.kdo ?? p.kdo }));
   },
-  splnit(s, op) { najdi(s, op.key).splneno = logicka(op.splneno); },
+  splnit(s, op) {
+    const splneno = logicka(op.splneno);
+    Object.assign(najdi(s, op.key), { splneno, splnil: splneno ? jmenoZe(op) : '' });
+  },
   smazat(s, op) { s.polozky = s.polozky.filter((x) => x.key !== op.key); },
   // Smaže jen škrtnuté položky, které telefon viděl. Co mezitím škrtl nebo vrátil
   // někdo jiný, zůstane.
@@ -182,6 +275,21 @@ const OPERACE_SEZNAM = {
     s.polozky.push(...nove);
   },
   prejmenovat(s, op) { s.nazev = text(op.nazev, LIMITY.nazev, 'Název'); },
+  // Regál pro název položky; bez regálu platí zase výchozí zařazení.
+  regal(s, op) {
+    const [k] = vazba([op.nazev, op.sekce ?? PORADI[0]]);
+    const ostatni = (s.vazby ?? []).filter(([x]) => x !== k);
+    s.vazby = (op.sekce ? [...ostatni, [k, op.sekce]] : ostatni).slice(-LIMITY.vazeb);
+  },
+  // Přidá obchod, nebo přepíše ten se stejným id.
+  obchod(s, op) {
+    const novy = obchod(op.obchod);
+    const obchody = s.obchody ?? [];
+    const i = obchody.findIndex((x) => x.id === novy.id);
+    if (i < 0 && obchody.length >= LIMITY.obchodu) throw new Chyba(`Seznam má nejvýš ${LIMITY.obchodu} obchodů.`);
+    s.obchody = i < 0 ? [...obchody, novy] : obchody.map((x) => (x.id === novy.id ? novy : x));
+  },
+  smazatObchod(s, op) { s.obchody = (s.obchody ?? []).filter((x) => x.id !== op.id); },
 };
 
 const OPERACE_SKUPINA = {
@@ -195,8 +303,7 @@ const OPERACE_SKUPINA = {
 
 function nastavSplneno(u, splneno, ted) {
   if (u.splneno === splneno) return;
-  u.splneno = splneno;
-  u.nevyrizeno = null;
+  Object.assign(u, { splneno, nevyrizeno: null, odlozeno: null, pripomenuto: ted });
   // Po vrácení se nesmí doručit termín, který mezitím uplynul.
   if (!splneno && u.kdy <= ted) {
     if (u.opakovani === 'none') u.odeslano = u.kdy;
@@ -211,24 +318,50 @@ const OPERACE_UPOZORNENI = {
       zacatek: op.zacatek ?? u.zacatek, opakovani: op.opakovani ?? u.opakovani, pasmo: op.pasmo ?? u.pasmo,
     });
     if (c.zacatek !== u.zacatek || c.opakovani !== u.opakovani || c.pasmo !== u.pasmo) {
-      Object.assign(u, c, { kdy: prvniTermin(c, ted), odeslano: null });
-      if (c.opakovani === 'none') u.nevyrizeno = null;
+      Object.assign(u, c, { kdy: prvniTermin(c, ted), odeslano: null, pripomenuto: ted });
+      if (c.opakovani === 'none' || u.odlozeno >= u.kdy) Object.assign(u, { nevyrizeno: null, odlozeno: null });
     }
+    if (op.predem !== undefined && String(op.predem) !== String(u.predem ?? [])) Object.assign(u, { predem: predem(op.predem), pripomenuto: ted });
+    if (op.znovu !== undefined && op.znovu !== (u.znovu ?? 0)) Object.assign(u, { znovu: znovu(op.znovu), pripomenuto: ted });
+    if (op.poznamka !== undefined) u.poznamka = poznamkaU(op.poznamka);
+    if (op.kdo !== undefined) u.kdo = jmeno(op.kdo);
     if (op.splneno !== undefined) nastavSplneno(u, logicka(op.splneno), ted);
   },
-  splnit(u, op, ted) { nastavSplneno(u, logicka(op.splneno), ted); },
+  splnit(u, op, ted) {
+    nastavSplneno(u, logicka(op.splneno), ted);
+    Object.assign(u, u.splneno ? { splnil: jmenoZe(op), splnilKdy: ted } : { splnil: '' });
+  },
   // Splní jediný termín opakované události, nastalý i nadcházející; opakování jde dál.
   vyridit(u, op, ted) {
     // Nastalý termín nemusí do opakování patřit, když se mezitím změnil čas události.
     if (op.termin !== u.nevyrizeno && !jeTermin(u, op.termin)) throw new Chyba('Neplatný termín.');
     if (u.kdy <= op.termin) Object.assign(u, { odeslano: u.kdy, kdy: dalsiTermin(u, Math.max(ted, op.termin)) });
-    if (u.nevyrizeno <= op.termin) u.nevyrizeno = null;
+    if (u.nevyrizeno <= op.termin) Object.assign(u, { nevyrizeno: null, odlozeno: null });
+    Object.assign(u, { splnil: jmenoZe(op), splnilKdy: ted, pripomenuto: ted });
+  },
+  // Odloží jediný termín opakované události, opakování zůstává. Další termín odložený nahradí,
+  // proto musí být odklad před ním. Změna mohla čekat na připojení, takže smí být i v minulosti.
+  odlozit(u, op, ted) {
+    const { termin } = op;
+    if (u.opakovani === 'none' || !jeCas(termin) || (termin !== u.nevyrizeno && termin !== u.kdy)) throw new Chyba('Termín už není aktuální.');
+    if (!jeCas(op.na) || op.na <= termin) throw new Chyba('Odložit lze jen na pozdější čas.');
+    const na = Math.floor(op.na / 60_000) * 60_000;
+    const kdy = u.kdy > termin ? u.kdy : dalsiTermin(u, termin);
+    if (na >= kdy) throw new Chyba('Odložený čas musí být před dalším termínem.');
+    Object.assign(u, { nevyrizeno: termin, odlozeno: na, odeslano: termin, kdy, pripomenuto: Math.min(ted, na - 1) });
   },
   // Vrácení odškrtnutého termínu. Nastalý se znovu neoznamuje, budoucí ano.
   nevyridit(u, op, ted) {
     if (u.opakovani === 'none' || !Number.isSafeInteger(op.termin) || (op.termin > ted && !jeTermin(u, op.termin))) throw new Chyba('Neplatný termín.');
-    if (op.termin <= ted) u.nevyrizeno = Math.max(u.nevyrizeno ?? 0, op.termin);
-    else if (op.termin < u.kdy) Object.assign(u, { kdy: op.termin, odeslano: null });
+    const { odlozeno } = nedoreseny(u, { nevyrizeno: op.termin, odlozeno: op.odlozeno }, ted);
+    if (odlozeno) Object.assign(u, { nevyrizeno: op.termin, odlozeno, kdy: u.kdy > op.termin ? u.kdy : dalsiTermin(u, op.termin) });
+    else if (op.termin <= ted) {
+      if (!(u.nevyrizeno > op.termin)) Object.assign(u, { nevyrizeno: op.termin, odlozeno: null });
+    } else {
+      if (u.nevyrizeno === op.termin) Object.assign(u, { nevyrizeno: null, odlozeno: null });
+      if (op.termin < u.kdy) Object.assign(u, { kdy: op.termin, odeslano: null });
+    }
+    Object.assign(u, { splnil: '', pripomenuto: ted });
   },
 };
 

@@ -31,9 +31,15 @@ export function sekceProPolozku(nazev) {
   return pravidla.find(([, klice]) => klice.some((k) => n.includes(k)))?.[0] ?? OSTATNI;
 }
 
+// Ručně zvolený regál platí pro název, takže i pro příště přidanou položku.
+export const klicNazvu = (nazev) => holy(String(nazev ?? '')).trim();
+export const rucniRegal = (nazev, vazby = []) => vazby.find(([k]) => k === klicNazvu(nazev))?.[1] ?? null;
+// Regály, které v uloženém pořadí chybějí, jdou na konec.
+export const uplnePoradi = (poradi = []) => [...new Set([...poradi.filter((s) => PORADI.includes(s)), ...PORADI])];
+
 // [{ sekce, polozky }] v pořadí trasy obchodem. Škrtnuté zůstávají na svém místě.
-export function doSkupin(polozky) {
-  const mapa = new Map(PORADI.map((s) => [s, []]));
-  for (const p of polozky) mapa.get(sekceProPolozku(p.nazev)).push(p);
+export function doSkupin(polozky, { poradi, vazby } = {}) {
+  const mapa = new Map(uplnePoradi(poradi).map((s) => [s, []]));
+  for (const p of polozky) mapa.get(rucniRegal(p.nazev, vazby) ?? sekceProPolozku(p.nazev)).push(p);
   return [...mapa].filter(([, p]) => p.length).map(([sekce, p]) => ({ sekce, polozky: p }));
 }

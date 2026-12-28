@@ -4,14 +4,17 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { vytvorServer } from '../server/jadro.mjs';
+import { WebSocketServer } from 'ws';
+import { kodyZive, vytvorServer } from '../server/jadro.mjs';
 import { pametoveUloziste } from '../server/pamet.mjs';
 import { HLAVICKY, TYPY } from '../server/web.mjs';
 
 export async function spust({ port = 0, koren = fileURLToPath(new URL('../public', import.meta.url)), posli, ted = Date.now }) {
   const uloziste = { sdilene: pametoveUloziste(), push: pametoveUloziste(), terminy: pametoveUloziste() };
+  const zive = new WebSocketServer({ noServer: true });
+  const ohlas = (kod, od) => { for (const ws of zive.clients) if (ws.kody.includes(kod)) ws.send(JSON.stringify({ kod, od })); };
   const { obsluz, tik } = vytvorServer({
-    ...uloziste, posli, ted,
+    ...uloziste, posli, ted, ohlas,
     verejnyKlic: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
   });
   const server = createServer(async (req, res) => {
@@ -29,8 +32,20 @@ export async function spust({ port = 0, koren = fileURLToPath(new URL('../public
       res.writeHead(200, { ...HLAVICKY, 'content-type': TYPY[extname(cesta).slice(1)] ?? 'application/octet-stream' }).end(obsah);
     } catch { res.writeHead(404).end('Nenalezeno'); }
   });
+  server.on('upgrade', (req, socket, hlava) => {
+    const url = new URL(req.url, 'http://localhost');
+    const kody = url.pathname === '/api/zive' && kodyZive(url);
+    if (!kody) { socket.destroy(); return; }
+    zive.handleUpgrade(req, socket, hlava, (ws) => {
+      ws.kody = kody;
+      ws.on('message', (z) => { if (String(z) === 'ping') ws.send('pong'); });
+    });
+  });
   await new Promise((r) => server.listen(port, r));
-  return { adresa: `http://localhost:${server.address().port}`, tik, uloziste, zavri: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+  return {
+    adresa: `http://localhost:${server.address().port}`, tik, uloziste, zive: zive.clients,
+    zavri: () => new Promise((r) => { for (const ws of zive.clients) ws.terminate(); server.closeAllConnections(); server.close(r); }),
+  };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

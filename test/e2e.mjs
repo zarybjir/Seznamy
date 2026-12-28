@@ -49,7 +49,7 @@ async function telefon(web, jmeno, dalsi = {}) {
   const p = await ctx.newPage();
   p.setDefaultTimeout(8000);
   p.on('pageerror', (e) => chyby.push(`${jmeno}: ${e.message}`));
-  p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) chyby.push(`${jmeno}: ${m.text()}`); });
+  p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|WebSocket connection/.test(m.text())) chyby.push(`${jmeno}: ${m.text()}`); });
   await p.goto(web.adresa);
   return { ctx, p };
 }
@@ -302,8 +302,11 @@ async function skupinyASdileni() {
     await cekejNa(() => b.p.isVisible('#seznam-potiz'), true);
     assert.match(await b.p.textContent('#seznam-potiz'), /Bez připojení/);
     await radek(b.p, 'Káva').locator('label').click();
-    await cekejNa(async () => /Změna se neuložila/.test(await b.p.textContent('#hlaska')), true);
-    await cekejNa(() => skrtnute(b.p), ['Mléko'], 'neuložená změna se vrátí');
+    await pridej(b.p, 'Sýr');
+    await cekejNa(() => skrtnute(b.p), ['Káva', 'Mléko'], 'změna je hned vidět');
+    await cekejNa(async () => /2\s+změny se odešlou po připojení/.test(await b.p.textContent('#seznam-potiz')), true);
+    await b.p.reload();
+    await cekejNa(() => skrtnute(b.p), ['Káva', 'Mléko'], 'přežije zavření aplikace');
     await snimek(b.p, '07-offline');
     await novySeznam(b.p, 'Lékárna');
     await pridej(b.p, 'Obvaz');
@@ -311,6 +314,8 @@ async function skupinyASdileni() {
     await b.ctx.setOffline(false);
     await probud(b.p);
     await cekejNa(async () => { await probud(a.p); return ouska(a.p); }, ['Nákup', 'Lékárna']);
+    await cekejNa(() => skrtnute(a.p), ['Káva', 'Mléko'], 'změny bez připojení dorazily');
+    assert.ok((await nazvy(a.p)).includes('Sýr'));
     await a.p.click('#ouska button:nth-child(2)');
     await cekejNa(() => nazvy(a.p), ['Obvaz']);
     await cekejNa(() => b.p.isVisible('#seznam-potiz'), false);
@@ -992,7 +997,217 @@ async function soubehy() {
   await o.web.zavri();
 }
 
-const vysledky = await Promise.allSettled([skupinyASdileni(), barvyAVylepseni(), prevodStarychDat(), udalostiVTelefonu(), soubehy()]);
+// Změny bez připojení, živé spojení, kdo to vyřídí, regály podle obchodu a připomínání.
+async function spolecnyNakup() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  const male = (p, n) => radek(p, n).locator('small').allTextContents();
+  const nastavJmeno = async (p, n) => { await p.click('#b-nastaveni'); await p.fill('dialog [name=jmeno]', n); await p.click('dialog [type=submit]'); };
+  await nastavJmeno(a.p, 'Pixel'); await nastavJmeno(b.p, 'iPhone');
+  await novaSkupina(a.p, 'Domácnost'); await novySeznam(a.p, 'Nákup');
+  await pridej(a.p, 'Mléko'); await pridej(a.p, 'Chléb'); await pridej(a.p, 'Dýmka');
+  const kod = await sdilejSkupinu(a.p); await zavri(a.p);
+  await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+  await cekejNa(async () => (await nazvy(b.p)).length, 3);
+
+  await krok('změna se na druhém telefonu ukáže hned, i po výpadku spojení', async () => {
+    await cekejNa(async () => o.web.zive.size, 2);
+    const hned = async (f, ocekavano) => { const od = Date.now(); await cekejNa(f, ocekavano); assert.ok(Date.now() - od < 3000, `trvalo ${Date.now() - od} ms`); };
+    await radek(a.p, 'Mléko').locator('label').click();
+    await hned(() => skrtnute(b.p), ['Mléko']);
+    await pridej(b.p, 'Rohlíky');
+    await hned(async () => (await nazvy(a.p)).includes('Rohlíky'), true);
+    for (const ws of o.web.zive) ws.terminate();
+    await cekejNa(async () => o.web.zive.size, 2, 'spojení se obnoví samo');
+    await radek(b.p, 'Mléko').locator('label').click();
+    await hned(() => skrtnute(a.p), []);
+    // Skrytá aplikace spojení nedrží.
+    await a.p.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await cekejNa(async () => o.web.zive.size, 1);
+    await a.p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+    await cekejNa(async () => o.web.zive.size, 2);
+  });
+
+  await krok('nákup bez signálu: změny z obou telefonů se sloučí, smazaná položka se nevrátí', async () => {
+    await a.ctx.setOffline(true);
+    await radek(a.p, 'Chléb').locator('label').click();
+    await radek(a.p, 'Rohlíky').locator('label').click();
+    await pridej(a.p, 'Káva', '2', 'bal.');
+    await radek(a.p, 'Mléko').locator('button').click();
+    await a.p.fill('dialog [name=poznamka]', 'polotučné');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => a.p.locator('dialog').count(), 0);
+    await cekejNa(async () => /4\s+změny se odešlou po připojení/.test(await a.p.textContent('#seznam-potiz')), true);
+    await snimek(a.p, '30-bez-signalu');
+    await pridej(b.p, 'Sůl');
+    await radek(b.p, 'Rohlíky').locator('button').click();
+    await b.p.click('dialog .nebezpecne');
+    await cekejNa(async () => o.naServeru('seznam')[0].polozky.map((x) => x.nazev).sort(), ['Chléb', 'Dýmka', 'Mléko', 'Sůl']);
+    await a.p.close(); // zavření aplikace v obchodě
+    a.p = await a.ctx.newPage();
+    a.p.setDefaultTimeout(8000);
+    await a.ctx.setOffline(false);
+    await a.p.goto(o.web.adresa);
+    const cil = ['Chléb', 'Dýmka', 'Káva', 'Mléko', 'Sůl'];
+    for (const t of [a, b]) await cekejNa(async () => [(await nazvy(t.p)).sort(), await skrtnute(t.p)], [cil, ['Chléb']]);
+    assert.deepEqual(await male(b.p, 'Mléko'), ['polotučné']);
+    assert.equal(await a.p.isVisible('#hlaska'), false, 'škrtnutí smazané položky nikoho neruší');
+    assert.deepEqual(await a.p.evaluate(() => JSON.parse(localStorage.seznamy_cekajici)), []);
+  });
+
+  await krok('ztracená odpověď serveru změnu nezdvojí', async () => {
+    await a.p.route('**/api/sdilene/*', async (r) => { if (r.request().method() !== 'POST') return r.continue(); await r.fetch(); return r.abort(); }, { times: 1 });
+    await pridej(a.p, 'Pivo');
+    await cekejNa(async () => o.naServeru('seznam')[0].polozky.filter((x) => x.nazev === 'Pivo').length, 1);
+    await probud(a.p);
+    await cekejNa(() => a.p.evaluate(() => JSON.parse(localStorage.seznamy_cekajici).length), 0);
+    assert.equal(o.naServeru('seznam')[0].polozky.filter((x) => x.nazev === 'Pivo').length, 1);
+  });
+
+  await krok('kdo to vyřídí a kdo odškrtl', async () => {
+    assert.deepEqual(await male(b.p, 'Chléb'), ['Odškrtnuto: Pixel']);
+    await radek(b.p, 'Sůl').locator('button').click();
+    assert.deepEqual(await b.p.locator('dialog [name=kdo] option').allTextContents(), ['Kdokoli', 'iPhone', 'Pixel']);
+    await b.p.selectOption('dialog [name=kdo]', 'Pixel');
+    await snimek(b.p, '31-polozka');
+    await b.p.click('dialog [type=submit]');
+    await cekejNa(() => male(a.p, 'Sůl'), ['Vyřídí: Pixel']);
+  });
+
+  await krok('pořadí regálů podle obchodu a ruční zařazení položky', async () => {
+    assert.equal((await regaly(a.p)).at(-1), 'Ostatní');
+    await radek(a.p, 'Dýmka').locator('button').click();
+    assert.equal(await a.p.locator('dialog [name=regal] option:checked').textContent(), 'Podle názvu (Ostatní)');
+    await a.p.selectOption('dialog [name=regal]', 'Nápoje');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => regaly(b.p), ['Koření a dochucovadla', 'Trvanlivé a suché', 'Mléčné a chlazené', 'Pečivo', 'Nápoje']);
+    const poradi = async () => {
+      await a.p.click('#b-moznosti');
+      await tlacitko(a.p, 'Pořadí regálů').click();
+    };
+    await poradi();
+    await a.p.fill('dialog [name=nazev]', 'Lidl');
+    for (let i = 0; i < 3; i++) await tlacitko(a.p, 'Pečivo: výš').click();
+    await tlacitko(a.p, 'Koření a dochucovadla: níž').focus();
+    await a.p.keyboard.press('Enter');
+    assert.equal(await a.p.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Koření a dochucovadla: níž');
+    await snimek(a.p, '32-regaly');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => regaly(a.p), ['Pečivo', 'Koření a dochucovadla', 'Trvanlivé a suché', 'Mléčné a chlazené', 'Nápoje']);
+    await a.p.reload();
+    await cekejNa(async () => (await regaly(a.p))[0], 'Pečivo');
+    await snimek(a.p, '33-obchod');
+    // Druhý telefon obchod má na výběr, jeho pořadí se samo nemění.
+    await cekejNa(() => b.p.locator('#obchod option').allTextContents(), ['Výchozí pořadí', 'Lidl']);
+    assert.equal((await regaly(b.p))[0], 'Koření a dochucovadla');
+    await b.p.selectOption('#obchod', { label: 'Lidl' });
+    await cekejNa(async () => (await regaly(b.p))[0], 'Pečivo');
+    await poradi();
+    await tlacitko(a.p, 'Smazat obchod').click();
+    await cekejNa(async () => [(await regaly(a.p))[0], await a.p.isVisible('#obchod')], ['Koření a dochucovadla', false]);
+    await cekejNa(async () => (await regaly(b.p))[0], 'Koření a dochucovadla');
+    await a.p.click('#hlaska button');
+    await cekejNa(async () => (await regaly(a.p))[0], 'Pečivo');
+    await a.p.setViewportSize({ width: 320, height: 640 });
+    assert.ok(await a.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'výběr obchodu se vejde');
+    await a.p.setViewportSize({ width: 390, height: 844 });
+  });
+
+  await krok('událost: připomenutí předem, do odškrtnutí, poznámka a kdo ji vyřídí', async () => {
+    await a.p.click('[data-zalozka=upozorneni]');
+    await zapniNotifikace(a.p); await b.p.click('[data-zalozka=upozorneni]'); await zapniNotifikace(b.p);
+    await sdilenaSkupinaUdalosti(o, a.p, b.p, 'Rodina');
+    await cekejNa(() => a.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny).find((g) => g.nazev === 'Rodina').telefony.map((t) => t.jmeno).sort()), ['Pixel', 'iPhone'], 'nový telefon se ukáže hned');
+    await a.p.click('#b-nove-upozorneni');
+    await a.p.fill('dialog [name=nazev]', 'Zubař');
+    await a.p.fill('dialog [name=datum]', zitra); await a.p.fill('dialog [name=cas]', '14:00');
+    await a.p.selectOption('dialog [name=kdo]', 'iPhone');
+    assert.equal(await a.p.isVisible('dialog [name=znovu]'), false, 'méně časté volby jsou sbalené');
+    await a.p.click('dialog summary');
+    await a.p.check('dialog [name=predem][value="60"]'); await a.p.check('dialog [name=predem][value="1440"]');
+    await a.p.selectOption('dialog [name=znovu]', { label: 'Každou hodinu' });
+    await a.p.fill('dialog [name=poznamka]', 'Vzít kartičku\nPatro 2');
+    assert.equal(await a.p.textContent('.shrnuti'), 'Notifikace přijde zítra 14:00. Předem: 1 hodina, 1 den. Potom každou hodinu do odškrtnutí.');
+    await a.p.locator('dialog summary').scrollIntoViewIfNeeded();
+    await snimek(a.p, '34-udalost');
+    await a.p.click('dialog [type=submit]');
+    for (const t of [a, b]) await cekejNa(() => t.p.locator('#upozorneni small').allTextContents(), ['14:00 · vyřídí: iPhone', 'Vzít kartičku\nPatro 2']);
+    await snimek(b.p, '35-udalost-v-seznamu');
+    o.zpravy.length = 0;
+    const cas = Date.parse(`${zitra}T14:00:00${new Date(`${zitra}T14:00`).getTimezoneOffset() ? '' : 'Z'}`);
+    const ocekavany = o.naServeru('upozorneni')[0].kdy;
+    assert.ok(Math.abs(cas - ocekavany) <= 2 * 3600e3);
+    for (const [minut, text] of [[-60, /^Za hodinu v 14:00\./], [0, /^Nastal čas události\. Vyřídí: iPhone\.\nVzít kartičku/], [61, /^Událost čeká na odškrtnutí\./]]) {
+      o.posunHodin = ocekavany + minut * 60e3 + 1000 - Date.now();
+      await o.web.tik();
+      assert.deepEqual(o.zpravy.map((z) => [z.kam, text.test(z.text)]).sort(), [['A', true], ['B', true]], `${minut}: ${o.zpravy[0]?.text}`);
+      o.zpravy.length = 0;
+    }
+    await b.p.locator('#upozorneni label').click();
+    await cekejNa(async () => o.naServeru('upozorneni')[0].splnil, 'iPhone');
+    o.posunHodin += 3 * 3600e3; await o.web.tik(); o.posunHodin = 0;
+    assert.equal(o.zpravy.length, 0, 'odškrtnutím připomínání končí');
+    await a.p.click('#l-splnene-u');
+    await cekejNa(async () => /odškrtnuto: iPhone/.test(await a.p.textContent('#upozorneni small')), true);
+    // Úprava beze změny nic nepošle, úprava poznámky zůstane u času.
+    await a.p.locator('#upozorneni li > button').click();
+    assert.equal(await a.p.inputValue('dialog [name=poznamka]'), 'Vzít kartičku\nPatro 2');
+    assert.equal(await a.p.locator('dialog [name=predem]:checked').count(), 2);
+    await a.p.fill('dialog [name=poznamka]', '');
+    await a.p.selectOption('dialog [name=skupina]', { label: 'Osobní (nová, nesdílená)' });
+    assert.equal(await a.p.isVisible('dialog [name=kdo]'), false);
+    await zavri(a.p);
+  });
+
+  await krok('odložení jednoho termínu opakované události', async () => {
+    const c = await o.telefon('C');
+    const oddily = () => c.p.locator('#upozorneni section').evaluateAll((x) => x.map((s) => [s.querySelector('h3').textContent, ...[...s.querySelectorAll('small')].map((n) => n.textContent)]));
+    const nastavCas = (t) => c.p.clock.setFixedTime(new Date(t));
+    const odloz = async () => { await c.p.click('#upozorneni li > button'); await tlacitko(c.p, 'Odložit termín').click(); };
+    await nastavCas('2027-01-20T10:00:00+01:00');
+    await c.p.reload();
+    await c.p.click('[data-zalozka=upozorneni]');
+    await novaUdalost(c.p, 'Léky', '2027-01-20', '12:00', 'denne');
+    await nastavCas('2027-01-20T12:05:00+01:00');
+    await probud(c.p);
+    await cekejNa(oddily, [['Čas nastal', 'dnes 12:00 · denně · Osobní']]);
+    await odloz();
+    assert.match(await c.p.textContent('dialog[open] p'), /jen termín dnes 12:00\. Další zůstane zítra 12:00\./);
+    assert.deepEqual(await c.p.locator('dialog .rychle button').allTextContents(), ['Za hodinu', 'Dnes večer', 'Zítra ráno']);
+    await snimek(c.p, '36-odlozit');
+    await tlacitko(c.p, 'Za hodinu').click();
+    await cekejNa(oddily, [['Dnes', '13:05 · odloženo · denně · Osobní']]);
+    assert.match(await c.p.textContent('#hlaska span'), /Odloženo na dnes 13:05/);
+    await c.p.click('#hlaska button');
+    await cekejNa(oddily, [['Čas nastal', 'dnes 12:00 · denně · Osobní']]);
+    await odloz();
+    await c.p.fill('dialog [name=datum]', '2027-01-21'); await c.p.fill('dialog [name=cas]', '12:30');
+    await c.p.click('dialog [type=submit]');
+    assert.match(await c.p.textContent('dialog .chyba'), /před dalším termínem/);
+    await c.p.fill('dialog [name=datum]', '2027-01-20'); await c.p.fill('dialog [name=cas]', '15:00');
+    await c.p.click('dialog [type=submit]');
+    await cekejNa(oddily, [['Dnes', '15:00 · odloženo · denně · Osobní']]);
+    await nastavCas('2027-01-20T15:01:00+01:00');
+    await probud(c.p);
+    await cekejNa(oddily, [['Čas nastal', 'dnes 15:00 · odloženo · denně · Osobní']]);
+    await c.p.locator('#upozorneni label').click();
+    await cekejNa(oddily, [['Zítra', '12:00 · denně · Osobní']]);
+    assert.match(await c.p.textContent('#hlaska span'), /Další termín: zítra 12:00/);
+    // Odložit jde i termín, který teprve přijde.
+    await odloz();
+    await c.p.fill('dialog [name=datum]', '2027-01-21'); await c.p.fill('dialog [name=cas]', '18:00');
+    await c.p.click('dialog [type=submit]');
+    await cekejNa(oddily, [['Zítra', '18:00 · odloženo · denně · Osobní']]);
+    await nastavCas('2027-01-22T12:01:00+01:00');
+    await probud(c.p);
+    await cekejNa(oddily, [['Čas nastal', 'dnes 12:00 · denně · Osobní']]);
+  });
+  await o.web.zavri();
+}
+
+// CAST=název spustí jedinou část.
+const casti = [spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
+const vysledky = await Promise.allSettled(casti.filter((f) => !process.env.CAST || f.name === process.env.CAST).map((f) => f()));
 await prohlizec.close();
 await rm(koren, { recursive: true });
 for (const v of vysledky) if (v.status === 'rejected') console.error('CHYBA', v.reason);

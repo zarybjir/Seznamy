@@ -1,8 +1,8 @@
 // Logika serveru bez vazby na hosting. Úložiště i odesílání se předávají zvenku,
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
-import { dalsiTermin } from '../public/js/cas.js';
-import { Chyba, LIMITY, klic, novyKod, prectiKod, prevezmiKdy, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
+import { dalsiTermin, mistniCas, predTerminem } from '../public/js/cas.js';
+import { Chyba, LIMITY, klic, novyKod, posunTermin, prectiKod, prevezmiKdy, prevezmiPrubeh, pristiZprava, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
 
 const MINUTA = 60_000;
 
@@ -37,18 +37,42 @@ function platnyKod(v) {
 
 const OZNAMENI_ODSTUP = 10 * MINUTA;
 const klicTerminu = (kdy, kod) => `${String(kdy).padStart(15, '0')}_${kod}`;
-const ceka = (u) => !u.splneno && u.odeslano !== u.kdy;
+const klicZpravy = (u, kod) => { const t = pristiZprava(u); return t === null ? null : klicTerminu(t, kod); };
+
+// Zpráva pro okamžik `ted`. Když se jich sejde víc, stačí ta nejdůležitější.
+function zpravaTerminu(u, ted) {
+  if (u.odeslano !== u.kdy && u.kdy <= ted) return { druh: 'termin', text: 'Nastal čas události.' };
+  if (u.odlozeno && u.odlozeno <= ted && u.odlozeno > (u.pripomenuto ?? 0)) return { druh: 'termin', text: 'Nastal odložený čas události.' };
+  const predem = u.odeslano !== u.kdy && (u.predem ?? []).find((m) => {
+    const t = predTerminem(u.kdy, m, u.pasmo);
+    return t <= ted && t > (u.pripomenuto ?? 0);
+  });
+  if (!predem) return { druh: 'termin', text: 'Událost čeká na odškrtnutí.' };
+  const { h, min, d, m } = mistniCas(u.kdy, u.pasmo);
+  const kdy = { 10: 'Za 10 minut', 60: 'Za hodinu', 1440: 'Zítra', 10080: `Za týden (${d}. ${m}.)` }[predem];
+  // Opožděná zpráva by s „za 10 minut“ lhala.
+  const vcas = ted - predTerminem(u.kdy, predem, u.pasmo) < 3 * MINUTA;
+  return { druh: 'predem', text: `${vcas ? kdy : `${d}. ${m}.`} v ${h}:${String(min).padStart(2, '0')}.` };
+}
+const zkrat = (t, n) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
 
 // Opakování po výpadku push služby: 1, 2, 4… minut, nejdéle hodina, celkem den.
 const ZNOVU_NEJDELE = 24 * 60 * MINUTA;
 const odstup = (pokus) => Math.min(2 ** pokus, 60) * MINUTA;
 
+// Kódy skupin, o jejichž změnách chce aplikace vědět (živé spojení na /api/zive).
+export function kodyZive(url) {
+  const kody = (url.searchParams.get('kody') ?? '').split(',').map(prectiKod);
+  return kody.length <= 100 && kody.every(Boolean) ? kody : null;
+}
+
 /**
  * @param sdilene, push, terminy  úložiště s rozhraním jako v uloziste.mjs
  * @param posli   async (registrace, {titul, text, url, tag}) → HTTP status push služby
  * @param verejnyKlic  veřejný VAPID klíč, nebo null
+ * @param ohlas   (kód skupiny, id telefonu, který změnu udělal) → řekne otevřeným aplikacím, že se skupina změnila
  */
-export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null, ted = Date.now }) {
+export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null, ohlas = () => {}, ted = Date.now }) {
   // Read-modify-write s kontrolou, že záznam mezitím nikdo nepřepsal.
   // `zmena` vrací nový obsah, nebo undefined, když se nemá zapisovat.
   async function zmen(store, kod, zmena) {
@@ -69,6 +93,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return z;
   }
 
+  async function zapisTermin(data, kod) {
+    const k = klicZpravy(data, kod);
+    if (k) await terminy.set(k, '1');
+  }
+
   // Nový termín se do rejstříku zapisuje dřív než data a starý se maže až po nich.
   // Přerušený zápis tak nechá nanejvýš přebytečný záznam, který tik uklidí.
   async function zmenZaznam(kod, zmena, priZmene) {
@@ -79,11 +108,12 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
       if (data === undefined) return undefined;
       const oznameno = priZmene?.(z, data);
       stary = z;
-      if (z.typ === 'upozorneni' && ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
+      if (z.typ === 'upozorneni') await zapisTermin(data, kod);
       return oznameno ? { ...z, data, oznameno } : { ...z, data };
     });
-    if (stary?.typ === 'upozorneni' && (!ceka(novy.data) || novy.data.kdy !== stary.data.kdy)) {
-      await terminy.delete(klicTerminu(stary.data.kdy, kod));
+    if (stary?.typ === 'upozorneni') {
+      const k = klicZpravy(stary.data, kod);
+      if (k && k !== klicZpravy(novy.data, kod)) await terminy.delete(k);
     }
     return novy;
   }
@@ -118,12 +148,16 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return { doruceno, docasne };
   }
 
+  // Nový nebo přejmenovaný telefon se ohlásí, protože se nabízí v „Vyřídí“.
   async function pridejTelefon(kod, zaznam) {
+    let nove = false;
     await zmen(push, kod, (tel) => {
+      nove = !tel?.some((t) => t.id === zaznam.id && t.jmeno === zaznam.jmeno);
       const ostatni = (tel ?? []).filter((t) => t.id !== zaznam.id && t.sub.endpoint !== zaznam.sub.endpoint);
       if (ostatni.length >= LIMITY.telefonu) throw new Chyba(`Nejvýš ${LIMITY.telefonu} telefonů na jeden kód.`);
       return [...ostatni, zaznam];
     });
+    if (nove) ohlas(kod, zaznam.id);
   }
   const telefon = (v) => ({ id: klic(v?.zarizeni), jmeno: text(v?.jmeno, 40, 'Název telefonu'), sub: registrace(v?.sub) });
 
@@ -145,14 +179,13 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     prevezmiOdeslano(data, telo.data.odeslano);
     prevezmiKdy(data, telo.data.kdy, ted());
     await pridejTelefon(kod, telefon(telo.telefon));
-    if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
+    await zapisTermin(data, kod);
     const { modified } = await sdilene.setJSON(kod, { typ: 'upozorneni', data }, { onlyIfNew: true });
     if (modified) return { kod, typ: 'upozorneni', data };
-    const { nazev, zacatek, opakovani, pasmo, splneno } = data;
+    const { nazev, zacatek, opakovani, pasmo, splneno, predem, znovu, poznamka } = data;
     const z = await zmenZaznam(kod, (x) => {
-      const d = proved(x.typ, x.data, { op: 'upravit', nazev, zacatek, opakovani, pasmo, splneno }, ted());
-      // Termín, který právě nastal a ještě neodešel, smí přeskočit jen odškrtnutí.
-      if (d.kdy > ted() || telo.data.nevyrizeno === null) prevezmiKdy(d, telo.data.kdy, ted());
+      const d = proved(x.typ, x.data, { op: 'upravit', nazev, zacatek, opakovani, pasmo, splneno, predem, znovu, poznamka }, ted());
+      prevezmiPrubeh(d, telo.data, ted());
       return d;
     });
     return { kod, ...z };
@@ -217,6 +250,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     // na kterou záznam ukazuje, jinak by zmizel všem.
     const nakonec = await sdilene.get(kod, { type: 'json' });
     if (nakonec) await pridejClena(nakonec.skupina, { kod, typ: z.typ });
+    for (const k of new Set([puvodni, cil])) ohlas(k, telo.od?.id);
     if (pridano) await oznamClena(cil, kod, po, telo.od);
     return { kod, typ: po.typ, data: po.data };
   }
@@ -235,7 +269,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
       const kopie = pushKod && await sdilene.get(pushKod, { type: 'json' });
       prevezmiOdeslano(data, kopie ? kopie.data.odeslano : telo.data.odeslano);
       prevezmiKdy(data, telo.data.kdy, ted());
-      if (ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
+      await zapisTermin(data, kod);
     }
     const { modified } = await sdilene.setJSON(kod, { typ, data, skupina: kodSkupiny }, { onlyIfNew: true });
     if (!modified) {
@@ -250,6 +284,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     }
     // Kopie se maže hned tady, aby v jeden termín neodešly dvě notifikace.
     if (pushKod && pushKod !== kod && !(await sdilene.get(pushKod, { type: 'json' }))?.skupina) await smaz(pushKod);
+    if (pridano) ohlas(kodSkupiny, telo.od?.id);
     if (pridano) await oznamClena(kodSkupiny, kod, { typ, data }, telo.od);
     return { kod, typ, data };
   }
@@ -316,7 +351,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const data = over(typ, telo.data);
     for (;;) {
       const kod = novyKod(randomBytes(12));
-      if (typ === 'upozorneni' && ceka(data)) await terminy.set(klicTerminu(data.kdy, kod), '1');
+      if (typ === 'upozorneni') await zapisTermin(data, kod);
       const { modified } = await sdilene.setJSON(kod, { typ, data }, { onlyIfNew: true });
       if (modified) return { kod, typ, data };
     }
@@ -344,10 +379,9 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         await zmenCleny(z.skupina, (cleni) => (cleni.some((c) => c.kod === kod) ? cleni.filter((c) => c.kod !== kod) : undefined));
       } catch (e) { if (e.status !== 404) throw e; }
     }
-    await Promise.all([
-      sdilene.delete(kod), push.delete(kod),
-      z?.typ === 'upozorneni' && terminy.delete(klicTerminu(z.data.kdy, kod)),
-    ]);
+    const termin = z?.typ === 'upozorneni' && klicZpravy(z.data, kod);
+    await Promise.all([sdilene.delete(kod), push.delete(kod), termin && terminy.delete(termin)]);
+    if (z?.skupina) ohlas(z.skupina);
     return { ok: true, data: z?.data };
   }
 
@@ -418,6 +452,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
       davka = [...(oznameno[od] ?? []), [nova.polozky.at(-1).key, ted()]].slice(-50);
       return { ...oznameno, [od]: davka };
     });
+    ohlas(kodSkupiny ?? kod, op.od?.id);
     if (davka) {
       // Změna už je uložená, takže neúspěšná notifikace nesmí vrátit chybu.
       try {
@@ -434,16 +469,25 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return { typ, data };
   }
 
-  async function posliTermin(kod, z, vyber, nazev, kdy, pokus) {
+  // zprava: { nazev, text, druh, kdy, pripomenuto }; `kdy` je termín, `pripomenuto` čas odeslání.
+  async function posliTermin(kod, z, vyber, zprava, pokus) {
     const komu = klicTelefonu(kod, z);
     const { doruceno, docasne } = await posliNa(komu, (await telefony(komu)).filter(vyber), {
-      titul: nazev, text: 'Nastal čas události.', url: '/#upozorneni', tag: kod,
+      titul: zprava.nazev, text: zprava.text, url: '/#upozorneni', tag: kod,
     });
     const priste = ted() + odstup(pokus);
-    if (docasne.length && priste < kdy + ZNOVU_NEJDELE) {
-      await terminy.setJSON(`${klicTerminu(priste, kod)}_${kdy}`, { cile: docasne, nazev, kdy, pokus: pokus + 1 });
+    if (docasne.length && priste < zprava.pripomenuto + ZNOVU_NEJDELE) {
+      await terminy.setJSON(`${klicTerminu(priste, kod)}_${zprava.kdy}`, { ...zprava, cile: docasne, pokus: pokus + 1 });
     }
     return doruceno;
+  }
+
+  // Má opožděná zpráva ještě smysl? Ne, když událost někdo odškrtl nebo odložil, změnil její
+  // čas, nebo když už odešla novější.
+  function platiZprava(u, { druh, kdy, pripomenuto }) {
+    if (u.splneno || u.pripomenuto > pripomenuto) return false;
+    if (druh === 'predem') return u.kdy === kdy && kdy > ted();
+    return u.opakovani === 'none' || (u.nevyrizeno !== null && !(u.odlozeno > ted()));
   }
 
   // Druhý a další pokus po výpadku push služby, jen pro telefony, kam zpráva nedošla.
@@ -454,12 +498,12 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     const { modified } = await terminy.setJSON(klicT, { ...z.data, zabrano: ted() }, { onlyIfMatch: z.etag });
     if (!modified) return 0; // pokus právě dělá jiný tik
     const u = await sdilene.get(kod, { type: 'json' });
-    const { cile, nazev, kdy, pokus } = z.data;
+    const { cile, pokus, zabrano, ...zprava } = z.data;
+    // Zprávy z verze bez připomínání předem mají jen název a termín.
+    zprava.text ??= 'Nastal čas události.';
+    zprava.pripomenuto ??= zprava.kdy;
     let doruceno = 0;
-    // Opakovanou mezitím někdo mohl odškrtnout, pak už se neposílá.
-    if (u && !u.data.splneno && !(u.data.opakovani !== 'none' && u.data.nevyrizeno === null)) {
-      doruceno = await posliTermin(kod, u, (t) => cile.includes(t.id), nazev, kdy, pokus);
-    }
+    if (u && platiZprava(u.data, zprava)) doruceno = await posliTermin(kod, u, (t) => cile.includes(t.id), zprava, pokus);
     await terminy.delete(klicT);
     return doruceno;
   }
@@ -467,7 +511,7 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   async function dorucTermin(klicT) {
     const [cislo, kod, opakovane] = klicT.split('_');
     if (opakovane) return dorucZnovu(klicT);
-    const kdy = Number(cislo);
+    const cas = Number(cislo);
     let odeslat = null;
     let zaznam = null;
     try {
@@ -475,10 +519,17 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
       // tiky zároveň, zápis projde jen jednomu a notifikace nepřijde dvakrát.
       zaznam = await zmenZaznam(kod, (z) => {
         odeslat = null;
-        if (z.typ !== 'upozorneni' || z.data.kdy !== kdy || !ceka(z.data)) return undefined;
-        const u = { ...z.data, odeslano: kdy };
-        if (u.opakovani !== 'none') Object.assign(u, { nevyrizeno: kdy, kdy: dalsiTermin(u, ted()) });
-        odeslat = u;
+        if (z.typ !== 'upozorneni' || pristiZprava(z.data) !== cas) return undefined;
+        const nyni = Math.max(ted(), cas);
+        const u = { ...z.data, pripomenuto: nyni };
+        const { druh, text: zaklad } = zpravaTerminu(z.data, nyni);
+        const { kdy, nazev, kdo, poznamka } = u;
+        if (u.odeslano !== kdy && kdy <= nyni) {
+          if (u.opakovani !== 'none') posunTermin(u, nyni);
+          u.odeslano = u.nevyrizeno ?? kdy;
+        }
+        const text = `${zaklad}${kdo ? ` Vyřídí: ${kdo}.` : ''}${poznamka ? `\n${zkrat(poznamka, 150)}` : ''}`;
+        odeslat = { nazev, text, druh, kdy, pripomenuto: nyni };
         return u;
       });
     } catch (e) {
@@ -487,10 +538,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     if (!odeslat) {
       // Záznam v rejstříku bez odpovídajících dat: buď zbytek po přerušeném zápisu,
       // nebo zápis, který právě probíhá. Uklízí se proto až s odstupem.
-      if (kdy <= ted() - 10 * MINUTA) await terminy.delete(klicT);
+      if (cas <= ted() - 10 * MINUTA) await terminy.delete(klicT);
       return 0;
     }
-    return posliTermin(kod, zaznam, () => true, odeslat.nazev, kdy, 0);
+    if (zaznam.skupina) ohlas(zaznam.skupina);
+    return posliTermin(kod, zaznam, () => true, odeslat, 0);
   }
 
   async function tik() {

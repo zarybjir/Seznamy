@@ -1,11 +1,12 @@
 import * as D from './data.js';
 import { dialog, h, hlaska, ikona } from './dom.js';
-import { doSkupin } from './sekce.js';
+import { doSkupin, PORADI, rucniRegal, sekceProPolozku, uplnePoradi } from './sekce.js';
 import { navrhni, stejne } from './napoveda.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
-import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, nastalyTermin, OPAKOVANI, plural, popisOpakovani, prectiKod, zobrazKod } from './model.js';
+import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, zobrazKod, ZNOVU } from './model.js';
 import { iosVProhlizeci, obnovPush, stavPushe, vypniPush, zapniPush } from './push.js';
+import { jeZive, udrzujZive, zkusZive } from './zive.js';
 
 const $ = (id) => document.getElementById(id);
 const { stav } = D;
@@ -79,7 +80,10 @@ const barvaSkupiny = (g) => D.zobrazeny('skupina', g).barva;
 
 function potizText(g) {
   if (g.potiz === 'pryc') return 'Sdílená skupina už na serveru není. Zobrazen je poslední známý stav.';
-  if (g.potiz === 'sit') return `Bez připojení.${g.nacteno ? ` Poslední načtení: ${kdyText(g.nacteno)}.` : ''}`;
+  if (g.potiz === 'sit') {
+    const n = D.cekaZmen(g);
+    return `Bez připojení.${g.nacteno ? ` Poslední načtení: ${kdyText(g.nacteno)}.` : ''}${n ? ` ${n}\u00a0${plural(n, 'změna se odešle', 'změny se odešlou', 'změn se odešle')} po připojení.` : ''}`;
+  }
   return '';
 }
 
@@ -150,10 +154,16 @@ function kresliSeznamy() {
   $('seznam-stav').textContent = v.polozky.length ? `Hotovo ${splnenych} z ${v.polozky.length}` : '';
   Object.assign($('seznam-postup'), { max: v.polozky.length || 1, value: splnenych, hidden: !v.polozky.length });
   kresliNavrhy();
-  vymen($('polozky'), [s.id, v.polozky], () => doSkupin(v.polozky).map(({ sekce, polozky }) => oddil(sekce, null, polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
+  const sdilena = D.jeSdilena(g);
+  const obchod = (v.obchody ?? []).find((o) => o.id === s.obchod);
+  $('obchod').hidden = !v.obchody?.length;
+  vymen($('obchod'), [s.id, v.obchody, obchod?.id], () => [h('option', { value: '' }, 'Výchozí pořadí'),
+    ...(v.obchody ?? []).map((o) => h('option', { value: o.id, selected: o === obchod }, o.nazev))]);
+  const popis = (p) => [p.kdo && `Vyřídí: ${p.kdo}`, p.poznamka, sdilena && p.splneno && p.splnil && `Odškrtnuto: ${p.splnil}`].filter(Boolean).join(' · ');
+  vymen($('polozky'), [s.id, v.polozky, sdilena, obchod?.poradi, v.vazby], () => doSkupin(v.polozky, { poradi: obchod?.poradi, vazby: v.vazby }).map(({ sekce, polozky }) => oddil(sekce, null, polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
     h('button', { type: 'button', 'data-f': `b${p.key}`, onclick: () => dialogPolozka(s.id, p) },
-      h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p)), p.poznamka && h('small', {}, p.poznamka)))))));
+      h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p)), popis(p) && h('small', {}, popis(p))))))));
   $('polozky-prazdno').textContent = v.polozky.length ? '' : 'Seznam je prázdný. Přidané položky se samy seřadí podle regálů.';
   $('b-vyprazdnit').textContent = `Vyprázdnit seznam (${splnenych})`;
   $('b-vyprazdnit').hidden = !splnenych;
@@ -175,23 +185,24 @@ function kresliNavrhy() {
 
 // Den, do kterého událost patří. V Dnes a Zítra stačí u řádku samotný čas.
 const OBDOBI = ['Čas nastal', 'Dnes', 'Zítra', 'Do týdne', 'Později', 'Splněné'];
-function denUdalosti(u) {
+function denUdalosti(u, { cas, nastal }) {
   if (u.splneno) return 5;
-  if (nastalyTermin(u, Date.now())) return 0;
+  if (nastal) return 0;
   const d = new Date();
   const konecDne = (posun) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + posun + 1).getTime();
-  return u.kdy < konecDne(0) ? 1 : u.kdy < konecDne(1) ? 2 : u.kdy < konecDne(7) ? 3 : 4;
+  return cas < konecDne(0) ? 1 : cas < konecDne(1) ? 2 : cas < konecDne(7) ? 3 : 4;
 }
 
 function kresliUpozorneni() {
   const vybrana = vybranaUdalosti();
   const vse = stav.upozorneni.filter((u) => !vybrana || u.skupina === vybrana.id).map((u) => ({ ...D.zobrazeny('upozorneni', u), id: u.id }));
-  const termin = (u) => nastalyTermin(u, Date.now()) ?? u.kdy;
-  const razeni = (a, b) => termin(a) - termin(b);
+  const cas = (u) => naRade(u, Date.now()).cas;
+  const razeni = (a, b) => cas(a) - cas(b);
   const splnene = vse.filter((u) => u.splneno).sort(razeni);
   const videt = [...vse.filter((u) => !u.splneno).sort(razeni), ...(stav.nastaveni.splneneU ? splnene : [])];
   const podklad = videt.map((u) => {
-    const den = denUdalosti(u);
+    const rada = naRade(u, Date.now());
+    const den = denUdalosti(u, rada);
     const g = D.skupinaZaznamu(u);
     const vSkupine = g && nazevSkupiny(g);
     return {
@@ -199,9 +210,12 @@ function kresliUpozorneni() {
       barva: g && barvaSkupiny(g),
       vSkupine: !vybrana && vSkupine !== u.nazev && vSkupine,
       popis: [
-        den === 1 || den === 2 ? hodiny(new Date(u.kdy)) : kdyText(termin(u)),
+        den === 1 || den === 2 ? hodiny(new Date(rada.cas)) : kdyText(rada.cas),
+        rada.odlozen && !u.splneno && 'odloženo',
         u.opakovani !== 'none' && popisOpakovani(u.opakovani),
         !vybrana && vSkupine === u.nazev && D.jeSdilena(g) && 'sdílená',
+        u.kdo && `vyřídí: ${u.kdo}`,
+        u.splneno && u.splnil && D.jeSdilena(g) && `odškrtnuto: ${u.splnil}`,
         g?.potiz === 'sit' && 'bez připojení', g?.potiz === 'pryc' && 'na serveru už není',
         (D.cekaNaOdeslani(u) || (den && !u.splneno && !g?.potiz && stavPushe() === 'zapnuto' && D.cekaNaServer(u))) && 'čeká na odeslání na server',
       ].filter(Boolean).join(' · '),
@@ -212,7 +226,7 @@ function kresliUpozorneni() {
     .map(([nazev, den, x]) => oddil(nazev, den === 0 && 'nastalo', x.map(({ u, popis, barva, vSkupine }) => h('li', { class: u.splneno && 'splneno', 'data-barva': barva },
       h('label', {}, h('input', { type: 'checkbox', checked: u.splneno, 'data-f': `c${u.id}`, 'aria-label': `${u.nazev}: splněno`, onchange: () => prepniUpozorneni(u) })),
       h('button', { type: 'button', 'data-f': `b${u.id}`, onclick: () => dialogUpozorneni(u.id) },
-        h('span', { class: 'nazev' }, u.nazev), h('small', {}, popis, vSkupine && ' · ', vSkupine && h('span', { class: 'vskupine' }, vSkupine))))))));
+        h('span', { class: 'nazev' }, u.nazev), h('small', {}, popis, vSkupine && ' · ', vSkupine && h('span', { class: 'vskupine' }, vSkupine)), u.poznamka && h('small', { class: 'poznamka' }, u.poznamka)))))));
   $('upozorneni-prazdno').textContent = videt.length ? '' : splnene.length ? 'Všechny události jsou splněné.' : 'Zatím žádná událost. Přidá se tlačítkem nahoře a v zadaný čas přijde notifikace.';
   $('splnene-u').checked = stav.nastaveni.splneneU;
   $('l-splnene-u').lastElementChild.textContent = `Zobrazit splněné (${splnene.length})`;
@@ -257,7 +271,24 @@ function kresli() {
   kresliBanner();
   kresliSkupiny();
   if (zalozka === 'seznamy') kresliSeznamy(); else kresliUpozorneni();
+  udrzujZive(D.sdileneKody(), ZIVE);
 }
+
+// Změna od jiného telefonu. Několik těsně po sobě se načte najednou.
+const zmenene = new Set();
+const ZIVE = {
+  spojeno: () => { D.obnovVse(); },
+  zmena({ kod, od }) {
+    if (od === stav.nastaveni.zarizeni) return;
+    if (!zmenene.size) {
+      setTimeout(() => {
+        for (const g of stav.skupiny) if (zmenene.has(g.sdilenyKod)) D.obnov(g.id);
+        zmenene.clear();
+      }, 150);
+    }
+    zmenene.add(kod);
+  },
+};
 
 // --- akce ---
 const prepniPolozku = (id, p) => zmen('seznam', id, { op: 'splnit', key: p.key, splneno: !p.splneno });
@@ -284,7 +315,6 @@ function pridejPolozku(nova) {
   const poznamka = skrtnute.find((p) => p.poznamka)?.poznamka ?? '';
   return D.zmen('seznam', id, { op: 'pridat', polozka: { key: D.noveId(), poznamka, ...nova, splneno: false } }).then(() => {
     D.zapamatuj(id, nova);
-    // Až po přidání, aby při výpadku nezmizela škrtnutá bez náhrady.
     for (const p of skrtnute) zmen('seznam', id, { op: 'smazat', key: p.key });
   });
 }
@@ -302,10 +332,11 @@ function vyprazdni() {
 // ukončuje tlačítko ve formuláři.
 function prepniUpozorneni(u) {
   if (u.opakovani !== 'none' && !u.splneno) {
-    const termin = nastalyTermin(u, Date.now()) ?? u.kdy;
+    const { termin } = naRade(u, Date.now());
+    const od = Math.max(termin, Date.now());
     zmen('upozorneni', u.id, { op: 'vyridit', termin });
-    hlaska(`Splněno: ${u.nazev}. Další termín: ${kdyText(dalsiTermin(u, Math.max(termin, Date.now())))}.`,
-      { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'nevyridit', termin }) });
+    hlaska(`Splněno: ${u.nazev}. Další termín: ${kdyText(u.kdy > od ? u.kdy : dalsiTermin(u, od))}.`,
+      { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'nevyridit', termin, odlozeno: u.odlozeno }) });
     return;
   }
   zmen('upozorneni', u.id, { op: 'splnit', splneno: !u.splneno });
@@ -388,6 +419,13 @@ function vyberSkupiny(druh, vybrana, presun = false) {
     popis,
   ];
 }
+// Jména pro „Vyřídí“: tento telefon, telefony ve skupině a všechna, která se v ní už objevila.
+function vyplnKdo(select, g, vybrany) {
+  const pouzita = g ? D.clenove(g.id).flatMap(({ z }) => [z, ...(z.polozky ?? [])]).flatMap((z) => [z.kdo, z.splnil]) : [];
+  const jmena = new Set([stav.nastaveni.jmeno, ...(g?.telefony ?? []).map((t) => t.jmeno), ...pouzita, vybrany].filter(Boolean));
+  select.replaceChildren(h('option', { value: '' }, 'Kdokoli'), ...[...jmena].map((j) => h('option', { value: j, selected: j === vybrany }, j)));
+}
+
 const skupinaNeboNova = (druh, id) => id || D.pridejSkupinu('Osobní', druh);
 // „všechny seznamy ve skupině“, u dosud nerozdělené skupiny obojí
 const cojeUvnitr = (g) => ({ seznam: 'seznamy', upozorneni: 'události' }[g.druh] ?? 'seznamy a události');
@@ -416,7 +454,48 @@ function dialogMoznosti() {
     pole('Název', h('input', { name: 'nazev', value: s.nazev, maxlength: 100 })), ...vyberSkupiny('seznam', s.skupina, true),
     h('div', { class: 'tlacitka' }, ulozit())),
     h('div', { class: 'sloupec' },
+      h('button', { type: 'button', onclick: () => { d.close(); dialogRegaly(id); } }, 'Pořadí regálů'),
       h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('seznam', s); } }, 'Smazat seznam')));
+}
+
+// Obchod je pojmenované pořadí regálů. Seznam jich může mít víc, zvolený platí pro tento telefon.
+function dialogRegaly(id) {
+  const surovy = () => stav.seznamy.find((s) => s.id === id);
+  const obchody = D.zobrazeny('seznam', surovy()).obchody ?? [];
+  const obsah = h('div', { class: 'sloupec' });
+  const d = dialog('Pořadí regálů', obsah);
+  const ukaz = (obchod) => {
+    const poradi = uplnePoradi(obchod?.poradi);
+    const radky = h('ol', { class: 'poradi' });
+    const posun = (i, smer) => {
+      poradi.splice(i + smer, 0, ...poradi.splice(i, 1));
+      kresliPoradi();
+      // Zaměření zůstane na posunutém regálu; na kraji na opačném tlačítku.
+      const [vys, niz] = radky.children[i + smer].querySelectorAll('button');
+      const b = smer < 0 ? vys : niz;
+      (b.disabled ? (b === vys ? niz : vys) : b).focus();
+    };
+    const kresliPoradi = () => radky.replaceChildren(...poradi.map((sekce, i) => h('li', {}, h('span', {}, sekce),
+      h('button', { type: 'button', class: 'jen-ikona', disabled: i === 0, 'aria-label': `${sekce}: výš`, onclick: () => posun(i, -1) }, ikona('nahoru')),
+      h('button', { type: 'button', class: 'jen-ikona', disabled: i === poradi.length - 1, 'aria-label': `${sekce}: níž`, onclick: () => posun(i, 1) }, ikona('dolu')))));
+    kresliPoradi();
+    obsah.replaceChildren(
+      ...(obchody.length ? [pole('Obchod', h('select', { onchange: (e) => ukaz(obchody.find((o) => o.id === e.target.value)) },
+        obchody.map((o) => h('option', { value: o.id, selected: o === obchod }, o.nazev)), h('option', { value: '', selected: !obchod }, 'Nový obchod')))]
+        : [h('p', { class: 'tlumene' }, 'Regály půjdou v pořadí, ve kterém jsou v obchodě.')]),
+      formular(async (v) => {
+        const novy = { id: obchod?.id ?? D.noveId(), nazev: v.nazev, poradi };
+        await D.zmen('seznam', id, { op: 'obchod', obchod: novy });
+        D.vyberObchod(id, novy.id);
+      }, pole('Název obchodu', h('input', { name: 'nazev', value: obchod?.nazev ?? '', maxlength: 40 })), radky,
+      h('div', { class: 'tlacitka' },
+        obchod && h('button', { type: 'button', class: 'nebezpecne', onclick: () => {
+          d.close();
+          zmen('seznam', id, { op: 'smazatObchod', id: obchod.id });
+          hlaska(`Smazáno: ${obchod.nazev}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'obchod', obchod }) });
+        } }, 'Smazat obchod'), ulozit())));
+  };
+  ukaz(obchody.find((o) => o.id === surovy().obchod) ?? obchody[0]);
 }
 
 function dialogSkupina() {
@@ -451,9 +530,15 @@ function dialogPolozka(id, p) {
     n = Math.min(Math.round((n + smer * o) * 1000) / 1000, LIMITY.mnozstvi);
     mnozstvi.value = n > 0 ? String(n).replace('.', ',') : '';
   };
+  const s = stav.seznamy.find((x) => x.id === id);
+  const g = D.skupinaZaznamu(s);
+  const regal = rucniRegal(p.nazev, D.zobrazeny('seznam', s).vazby) ?? '';
+  const kdo = h('select', { name: 'kdo' });
+  vyplnKdo(kdo, g, p.kdo);
   dialog('Upravit položku', formular(
     async (v) => {
-      await D.zmen('seznam', id, { op: 'upravit', key: p.key, nazev: v.nazev, mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka, poznamka: v.poznamka.trim() });
+      await D.zmen('seznam', id, { op: 'upravit', key: p.key, nazev: v.nazev, mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka, poznamka: v.poznamka.trim(), kdo: v.kdo ?? p.kdo ?? '' });
+      if (v.regal !== regal) await D.zmen('seznam', id, { op: 'regal', nazev: v.nazev, sekce: v.regal || null });
       if (v.nazev.trim() !== p.nazev) { D.zapamatuj(id, p, -1); D.zapamatuj(id, { nazev: v.nazev.trim(), mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka }); }
     },
     pole('Název', h('input', { name: 'nazev', value: p.nazev, maxlength: 100 })),
@@ -463,6 +548,9 @@ function dialogPolozka(id, p) {
         h('button', { type: 'button', 'aria-label': 'Zvýšit množství', onclick: () => krok(1) }, ikona('plus')))),
       h('label', { class: 'pole' }, 'Jednotka', h('select', { name: 'jednotka' }, volbyJednotek(p.jednotka)))),
     pole('Poznámka', h('input', { name: 'poznamka', value: p.poznamka ?? '', maxlength: LIMITY.poznamka, placeholder: 'Např. bez laktózy' })),
+    (D.jeSdilena(g) || p.kdo) && pole('Vyřídí', kdo),
+    pole('Regál', h('select', { name: 'regal' }, h('option', { value: '' }, `Podle názvu (${sekceProPolozku(p.nazev)})`),
+      PORADI.map((x) => h('option', { value: x, selected: x === regal }, x)))),
     h('div', { class: 'tlacitka' },
       h('button', { type: 'button', class: 'nebezpecne', onclick: (e) => {
         e.currentTarget.closest('dialog').close();
@@ -486,6 +574,10 @@ function dialogUpozorneni(id) {
   function hodnoty(f) {
     const data = new FormData(f);
     const v = Object.fromEntries(data);
+    v.dalsi = {
+      predem: data.getAll('predem').map(Number), znovu: Number(v.znovu), poznamka: v.poznamka.replace(/\r\n?/g, '\n').trim(),
+      kdo: skupinyUdalosti().some((g) => g.id === v.skupina && D.jeSdilena(g)) ? v.kdo : '',
+    };
     if (v.opakovani === 'jine') {
       const n = Number(v.pocet);
       if (!Number.isInteger(n) || n < 1 || n > 99) v.opakovani = null;
@@ -512,15 +604,28 @@ function dialogUpozorneni(id) {
     return { zacatek, opakovani: v.opakovani, pasmo };
   }
   const shrnuti = h('p', { class: 'shrnuti', role: 'status' });
+  const puvodniDalsi = { predem: u?.predem ?? [], znovu: u?.znovu ?? 0, poznamka: u?.poznamka ?? '', kdo: u?.kdo ?? '' };
+  const kdo = h('select', { name: 'kdo' });
+  let kdoPro = null;
+  function prekresliKdo(id = '') {
+    if (kdoPro === id) return;
+    kdoPro = id;
+    const g = stav.skupiny.find((x) => x.id === id);
+    kdo.parentElement.hidden = !g || !D.jeSdilena(g);
+    vyplnKdo(kdo, g, kdo.value || puvodniDalsi.kdo);
+  }
   function prekresliShrnuti(f) {
     const v = hodnoty(f);
+    prekresliKdo(v.skupina);
     f.querySelector('.jine').hidden = !f.querySelector('[value=jine]').checked;
     f.querySelector('.dny').hidden = f.elements.obdobi.value !== 't';
     try {
       const t = termin(v);
-      const kdy = t ? dalsiTermin(t, Date.now()) : u.kdy;
+      const kdy = t ? dalsiTermin(t, Date.now()) : naRade(u, Date.now()).cas;
+      const { predem, znovu } = v.dalsi;
       shrnuti.textContent = kdy <= Date.now() ? `Čas nastal ${kdyText(kdy)}.`
-        : `Notifikace přijde ${kdyText(kdy)}${v.opakovani === 'none' ? '' : `, pak ${popisOpakovani(v.opakovani)}`}.`;
+        : `Notifikace přijde ${kdyText(kdy)}${v.opakovani === 'none' ? '' : `, pak ${popisOpakovani(v.opakovani)}`}.`
+          + (predem.length ? ` Předem: ${predem.map((m) => PREDEM[m]).join(', ')}.` : '') + (znovu ? ` Potom ${ZNOVU[znovu].toLowerCase()} do odškrtnutí.` : '');
     } catch (x) { shrnuti.textContent = x.message; }
   }
 
@@ -536,9 +641,9 @@ function dialogUpozorneni(id) {
   const d = dialog(u ? 'Upravit událost' : 'Nová událost', formular(
     async () => {
       const v = hodnoty(f);
-      const op = { op: 'upravit', nazev: v.nazev, ...termin(v) };
+      const op = { op: 'upravit', nazev: v.nazev, ...termin(v), ...v.dalsi };
       if (!u) { D.pridejUpozorneni({ ...op, splneno: false }, v.skupina || undefined); return; }
-      if (termin(v) || v.nazev !== u.nazev) await D.zmen('upozorneni', id, op);
+      if (termin(v) || v.nazev !== u.nazev || JSON.stringify(v.dalsi) !== JSON.stringify(puvodniDalsi)) await D.zmen('upozorneni', id, op);
       await D.presun('upozorneni', id, skupinaNeboNova('upozorneni', v.skupina));
     },
     pole('Název', h('input', { name: 'nazev', value: u?.nazev ?? '', maxlength: 100, autofocus: !u })),
@@ -560,15 +665,46 @@ function dialogUpozorneni(id) {
       h('fieldset', { class: 'volby dny' }, h('legend', {}, 'Ve dnech'), DNY.map((t, i) => h('label', {},
         h('input', { type: 'checkbox', name: 'den', value: i + 1, checked: vlastni.dny?.includes(i + 1) }), h('span', {}, t))))),
     ...(skupinyUdalosti().length ? vyberSkupiny('upozorneni', vychoziSkupina, Boolean(u)) : []),
+    pole('Vyřídí', kdo),
+    h('details', { open: puvodniDalsi.predem.length > 0 || puvodniDalsi.znovu > 0 || Boolean(puvodniDalsi.poznamka) }, h('summary', {}, 'Připomínání a poznámka'),
+      h('fieldset', { class: 'volby predem' }, h('legend', {}, 'Připomenout i předem'), Object.entries(PREDEM).map(([m, t]) => h('label', {},
+        h('input', { type: 'checkbox', name: 'predem', value: m, checked: puvodniDalsi.predem.includes(Number(m)) }), h('span', {}, t)))),
+      pole('Připomínat do odškrtnutí', h('select', { name: 'znovu' }, Object.entries(ZNOVU).map(([m, t]) => h('option', { value: m, selected: Number(m) === puvodniDalsi.znovu }, t)))),
+      pole('Poznámka', h('textarea', { name: 'poznamka', rows: 3, maxlength: LIMITY.poznamkaU }, puvodniDalsi.poznamka))),
     shrnuti,
     h('div', { class: 'tlacitka' }, ulozit(u ? 'Uložit' : 'Vytvořit'))),
   u && h('div', { class: 'sloupec' },
+    u.opakovani !== 'none' && u.splnil && D.jeSdilena(D.skupinaZaznamu(puvodni)) && h('p', { class: 'tlumene' }, `Naposledy odškrtnuto: ${u.splnil}, ${kdyText(u.splnilKdy)}.`),
+    u.opakovani !== 'none' && !u.splneno && h('button', { type: 'button', onclick: () => { d.close(); dialogOdlozit({ ...u, id }); } }, 'Odložit termín'),
     u.opakovani !== 'none' && !u.splneno && h('button', { type: 'button', onclick: () => { d.close(); ukonciOpakovani({ ...u, id }); } }, 'Ukončit opakování'),
     h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('upozorneni', u); } }, 'Smazat událost')));
 
   const f = d.querySelector('form');
   f.addEventListener('input', () => prekresliShrnuti(f));
   prekresliShrnuti(f);
+}
+
+// Odložení jediného termínu opakované události. Musí být před dalším termínem.
+function dialogOdlozit(u) {
+  const { termin, cas } = naRade(u, Date.now());
+  const dalsi = u.kdy > termin ? u.kdy : dalsiTermin(u, termin);
+  const odloz = async (na) => {
+    if (na <= Date.now()) throw new Chyba('Zadaný čas už uplynul.');
+    await D.zmen('upozorneni', u.id, { op: 'odlozit', termin, na });
+    hlaska(`Odloženo na ${kdyText(na)}: ${u.nazev}`, { text: 'Vrátit', f: () => zmen('upozorneni', u.id, { op: 'nevyridit', termin, odlozeno: u.odlozeno }) });
+  };
+  const v = (dny, hodina) => { const x = new Date(); x.setDate(x.getDate() + dny); x.setHours(hodina, 0, 0, 0); return x.getTime(); };
+  const rychle = [['Za hodinu', Date.now() + 3600_000], ['Dnes večer', v(0, 18)], ['Zítra ráno', v(1, 8)]]
+    .filter(([, t]) => t > Math.max(termin, Date.now()) && t < dalsi);
+  const x = new Date(Math.min(Math.max(cas, Date.now()) + 3600_000, dalsi - 60_000));
+  const d = dialog('Odložit termín',
+    h('div', { class: 'sloupec' }, h('p', {}, `Odloží se jen termín ${kdyText(termin)}. Další zůstane ${kdyText(dalsi)}.`),
+      rychle.length > 0 && h('div', { class: 'rychle', role: 'group', 'aria-label': 'Rychlá volba času' }, rychle.map(([t, na]) => h('button', { type: 'button', onclick: () => { d.close(); odloz(na).catch(nahlas); } }, t)))),
+    formular((h2) => odloz(new Date(`${h2.datum}T${h2.cas}`).getTime() || 0),
+      h('div', { class: 'dvojice' },
+        h('label', { class: 'pole' }, 'Datum', h('input', { type: 'date', name: 'datum', value: datumPole(x) })),
+        h('label', { class: 'pole' }, 'Čas', h('input', { type: 'time', name: 'cas', value: casPole(x) }))),
+      h('div', { class: 'tlacitka' }, ulozit('Odložit'))));
 }
 
 async function kopiruj(text, co) {
@@ -684,6 +820,7 @@ $('b-prvni-kod').onclick = dialogPripojit;
 $('b-prvni').onclick = () => (aktivniSkupina() ? dialogNovySeznam() : dialogNovaSkupina());
 $('b-nastaveni').onclick = dialogNastaveni;
 $('b-moznosti').onclick = dialogMoznosti;
+$('obchod').onchange = (e) => D.vyberObchod(aktivni().id, e.target.value);
 $('b-nove-upozorneni').onclick = () => dialogUpozorneni();
 $('splnene-u').onchange = (e) => nastav({ splneneU: e.target.checked });
 for (const b of document.querySelectorAll('[data-zalozka]')) {
@@ -709,16 +846,22 @@ D.priZmene(kresli);
 D.priChybe(nahlas);
 D.posunProsla();
 kresli();
-D.dokonciZmeny().catch(nahlas);
+D.synchronizuj();
 D.obnovVse();
 otevriAdresu(location.hash);
 addEventListener('hashchange', () => otevriAdresu(location.hash));
-addEventListener('online', () => { D.obnovVse(); D.synchronizuj(); });
+addEventListener('online', () => { zkusZive(); D.obnovVse(); D.synchronizuj(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  if (document.hidden) { udrzujZive(D.sdileneKody(), ZIVE); return; }
   D.posunProsla(); kresli(); D.obnovVse(); obnovPush(true).catch(() => {}); D.synchronizuj();
 });
-setInterval(obnovVidene, 15_000);
+// Se živým spojením je dotaz jen pojistka.
+let dotaz = 0;
+setInterval(() => {
+  if (jeZive() && Date.now() - dotaz < 60_000) return;
+  dotaz = Date.now();
+  obnovVidene();
+}, 15_000);
 setInterval(() => { D.posunProsla(); kresli(); if (!document.hidden) D.zkusZnovu(); }, 20_000);
 
 if ('serviceWorker' in navigator) {

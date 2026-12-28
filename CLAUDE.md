@@ -3,7 +3,7 @@
 - Testy jádra a API: `npm test`; jeden test: `node --test --test-name-pattern="souběžné" test/*.test.mjs`
 - Skutečné prostředí Cloudflare místně: `npx wrangler dev --test-scheduled`; plánovač se vyvolá přes `/cdn-cgi/handler/scheduled`
 - Nasazení: `npm run nasad`, pak `npm run over https://seznamy.zarybjir.workers.dev`
-- Průchod v prohlížeči: `npm run e2e` (potřebuje Playwright s plným Chromiem; `SNIMKY=složka` uloží snímky)
+- Průchod v prohlížeči: `npm run e2e` (potřebuje Playwright s plným Chromiem; `SNIMKY=složka` uloží snímky, `CAST=soubehy` spustí jedinou část)
 
 # Pravidla
 - Zadání je v SPEC.md, při změně rozhodnutí ho uprav.
@@ -15,6 +15,9 @@
 - `public/js/cas.js` a `model.js` používá telefon i server. Nesmí sahat na DOM ani na Node.
 - Sdílí se jen skupina: registrace telefonů jsou pod jejím kódem, seznamy a události na ni odkazují polem `skupina`.
 - Skupina patří buď seznamům, nebo událostem (`druh`). Sdílená bez druhu je z dřívější verze a čeká na `/api/rozdelit`.
+- Změny sdílených záznamů čekají ve frontě `cekajici`, dokud je server nepotvrdí, a můžou dorazit pozdě i dvakrát. Každá operace v `model.js` to musí snést.
+- Kdy odejde další zpráva o události, počítá jen `pristiZprava` v `model.js`; rejstřík `terminy` drží její čas.
+- Každá změna obsahu skupiny na serveru musí zavolat `ohlas`, jinak ji otevřené aplikace uvidí až po minutě.
 - `npm run build` zkopíruje `public/` do `dist/` s verzí v `sw.js` a přibalí ho k serveru. Spouští ho sám wrangler; `dist/` se neupravuje ani neukládá do gitu.
 - Statické soubory se nenahrávají přes `assets` ve wrangleru: v cloudovém sezení ten krok končí chybou 401.
 - Nový soubor v `public/`, který má fungovat offline, patří do `SOUBORY` v `sw.js`.

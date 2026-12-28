@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doSkupin, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
+import { doSkupin, klicNazvu, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
 import { prectiPolozku } from '../public/js/vstup.js';
 
 const OCEKAVANO = {
@@ -23,6 +23,12 @@ test('skupiny jdou trasou obchodem, splněné poslední, nic se neztratí', () =
   const s = doSkupin([['jablka'], ['mléko'], ['sůl'], ['chleba', true], ['cosi']].map(([nazev, splneno = false]) => ({ nazev, splneno })));
   assert.deepEqual(s.map((x) => x.sekce), ['Koření a dochucovadla', 'Mléčné a chlazené', 'Pečivo', 'Ovoce a zelenina', OSTATNI]);
   assert.deepEqual(doSkupin([]), []);
+});
+
+test('vlastní pořadí regálů a ručně zařazená položka', () => {
+  const polozky = [{ nazev: 'mléko' }, { nazev: 'Chleba' }, { nazev: 'Dýmka' }];
+  const s = doSkupin(polozky, { poradi: ['Pečivo', 'Nesmysl'], vazby: [[klicNazvu('dýmka'), 'Nápoje']] });
+  assert.deepEqual(s.map((x) => [x.sekce, x.polozky.length]), [['Pečivo', 1], ['Mléčné a chlazené', 1], ['Nápoje', 1]]);
 });
 
 test('množství se přečte z jednoho pole', () => {

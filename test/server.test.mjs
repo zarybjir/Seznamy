@@ -3,7 +3,7 @@ import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { naMs } from '../public/js/cas.js';
-import { ABECEDA, prectiKod, zobrazKod } from '../public/js/model.js';
+import { ABECEDA, naRade, prectiKod, pristiZprava, proved, upozorneni, zobrazKod } from '../public/js/model.js';
 import { vytvorServer } from '../server/jadro.mjs';
 import { pametoveUloziste } from '../server/pamet.mjs';
 import { sqlUloziste } from '../server/uloziste.mjs';
@@ -20,14 +20,14 @@ const polozka = (n, dalsi = {}) => ({ key: `polozka${n}`, nazev: `Věc ${n}`, mn
 
 function sada(nazev, pripravUloziste) {
   describe(nazev, () => {
-    let u; let uklid; let api; let zpravy; let ted; let stavPush;
+    let u; let uklid; let api; let zpravy; let ted; let stavPush; let ohlasky;
     before(async () => { ({ nove: u, uklid } = await pripravUloziste()); });
     after(() => uklid());
     beforeEach(async () => {
-      ted = T0; zpravy = []; stavPush = () => 201;
+      ted = T0; zpravy = []; ohlasky = []; stavPush = () => 201;
       const s = await u();
       api = { ...s, ...vytvorServer({
-        ...s, verejnyKlic: 'K', ted: () => ted,
+        ...s, verejnyKlic: 'K', ted: () => ted, ohlas: (kod, od) => ohlasky.push([kod, od]),
         posli: async (r, z) => { const st = stavPush(r.endpoint); if (st === 201) zpravy.push({ kam: r.endpoint.split('/').pop(), ...z }); return st; },
       }) };
     });
@@ -517,6 +517,199 @@ function sada(nazev, pripravUloziste) {
       assert.equal(zpravy.length, 1);
     });
 
+    const MIN = 60e3; const HOD = 60 * MIN;
+    const texty = () => zpravy.splice(0).map((z) => z.text);
+    // Plánovač tiká každou minutu; tady stačí kroky po pěti.
+    const bez = async (doKdy) => { for (; ted < doKdy; ted += 5 * MIN) await api.tik(); ted = doKdy; await api.tik(); };
+
+    test('připomenutí předem: každé přijde jednou a ve svůj čas, uplynulé se přeskočí', async () => {
+      const kdy = T0 + 30 * HOD; // 28. 3. 14:00, přes letní čas
+      const { kod, data } = await noveUpozorneni({ zacatek: kdy, predem: [1440, 10, 60, 10080], poznamka: 'Vzít kartičku', kdo: 'Pixel' });
+      assert.deepEqual(data.predem, [10, 60, 1440, 10080]);
+      await prihlas(1, kod);
+      await bez(kdy - 30 * MIN);
+      assert.deepEqual(texty(), ['Zítra v 14:00. Vyřídí: Pixel.\nVzít kartičku', 'Za hodinu v 14:00. Vyřídí: Pixel.\nVzít kartičku']);
+      await bez(kdy + HOD);
+      assert.deepEqual(texty(), ['Za 10 minut v 14:00. Vyřídí: Pixel.\nVzít kartičku', 'Nastal čas události. Vyřídí: Pixel.\nVzít kartičku']);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+
+    test('připomenutí předem: po výpadku přijde jen to podstatné', async () => {
+      const { kod } = await noveUpozorneni({ zacatek: T0 + 5 * HOD, predem: [10, 60] });
+      await prihlas(1, kod);
+      ted = T0 + 4.5 * HOD; await api.tik();
+      assert.deepEqual(texty(), ['27. 3. v 12:00.'], 'opožděné netvrdí, že je to za hodinu');
+      ted = T0 + 6 * HOD; await api.tik(); await api.tik();
+      assert.deepEqual(texty(), ['Nastal čas události.']);
+      // Změna připomenutí platí hned a zpětně nic neposílá.
+      const b = await noveUpozorneni({ zacatek: ted + 40 * MIN });
+      await prihlas(1, b.kod);
+      await volej('POST', `sdilene/${b.kod}`, { op: 'upravit', predem: [10, 60] });
+      await bez(ted + 35 * MIN);
+      assert.deepEqual(texty(), ['Za 10 minut v 13:40.']);
+    });
+
+    test('připomínání do odškrtnutí: jednorázová i opakovaná, odškrtnutí ho ukončí', async () => {
+      const a = await noveUpozorneni({ znovu: 60 });
+      const b = await noveUpozorneni({ znovu: 30, opakovani: 'denne' });
+      await prihlas(1, a.kod); await prihlas(2, b.kod);
+      await bez(T0 + 3.5 * HOD);
+      const kam = () => zpravy.splice(0).map((z) => z.kam).sort().join('');
+      assert.equal(kam(), '111' + '222222');
+      await volej('POST', `sdilene/${a.kod}`, { op: 'splnit', splneno: true, jmeno: 'Pixel' });
+      const o = await volej('POST', `sdilene/${b.kod}`, { op: 'vyridit', termin: T0 + HOD, jmeno: 'Pixel' });
+      assert.deepEqual([o.data.splnil, o.data.splnilKdy], ['Pixel', ted]);
+      await bez(T0 + 24 * HOD);
+      assert.equal(kam(), '2', 'jen další den');
+      await volej('POST', `sdilene/${a.kod}`, { op: 'splnit', splneno: false });
+      await bez(T0 + 25 * HOD);
+      assert.equal(kam(), '122', 'vrácená se připomíná dál, ne hned');
+    });
+
+    test('připomínání do odškrtnutí skončí nejpozději po týdnu', async () => {
+      const { kod } = await noveUpozorneni({ znovu: 180 });
+      await prihlas(1, kod);
+      ted = T0 + HOD;
+      for (let i = 0; i < 9 * 24; i++) { await api.tik(); ted += HOD; }
+      assert.equal(zpravy.length, 1 + 7 * 8);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+
+    test('odložení jednoho termínu: nastalý i nadcházející, opakování zůstává', async () => {
+      const { kod } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod);
+      const op = async (o) => { const { status, data: d } = await volej('POST', `sdilene/${kod}`, o); return [status, d?.kdy, d?.nevyrizeno, d?.odlozeno]; };
+      const [t1, t2] = [T0 + HOD, naMs({ r: 2027, m: 3, d: 28, h: 8, min: 0 }, P)];
+      const t3 = t2 + DEN;
+      ted = t1; await api.tik();
+      assert.deepEqual(await op({ op: 'odlozit', termin: t1, na: t1 + 2 * HOD }), [200, t2, t1, t1 + 2 * HOD]);
+      await bez(t1 + 3 * HOD);
+      assert.deepEqual(texty(), ['Nastal čas události.', 'Nastal odložený čas události.']);
+      // Nesmí přesáhnout další termín ani jít zpátky a platí jen pro aktuální termín.
+      for (const [termin, na] of [[t1, t2], [t1, t1 - HOD], [t1 + HOD, t1 + 2 * HOD], [t1, 'x'], [null, t2]]) assert.equal((await op({ op: 'odlozit', termin, na }))[0], 400);
+      await op({ op: 'vyridit', termin: t1 });
+      assert.deepEqual(await op({ op: 'odlozit', termin: t2, na: t2 + HOD }), [200, t3, t2, t2 + HOD]);
+      await bez(t2 + 30 * MIN);
+      assert.deepEqual(texty(), []);
+      await bez(t2 + 2 * HOD);
+      assert.deepEqual(texty(), ['Nastal odložený čas události.']);
+      // Vrácení odškrtnutého i odloženého termínu.
+      await op({ op: 'vyridit', termin: t2 });
+      assert.deepEqual(await op({ op: 'nevyridit', termin: t2, odlozeno: t2 + HOD }), [200, t3, t2, t2 + HOD]);
+      await op({ op: 'odlozit', termin: t2, na: t2 + 5 * HOD });
+      assert.deepEqual(await op({ op: 'nevyridit', termin: t2 }), [200, t3, t2, null]);
+      await op({ op: 'vyridit', termin: t2 }); await op({ op: 'odlozit', termin: t3, na: t3 + HOD });
+      assert.deepEqual(await op({ op: 'nevyridit', termin: t3 }), [200, t3, null, null]);
+      await bez(t3);
+      assert.deepEqual(texty(), ['Nastal čas události.']);
+      // Neodškrtnutý odložený termín nahradí až další.
+      await op({ op: 'odlozit', termin: t3, na: t3 + HOD });
+      ted = t3 + DEN; await api.tik();
+      assert.deepEqual((await op({ op: 'upravit', nazev: 'Léky' })).slice(2), [t3 + DEN, null]);
+    });
+
+    test('odložení čekající na připojení dorazí pozdě, ale připomene se', async () => {
+      const { kod } = await noveUpozorneni({ opakovani: 'denne' });
+      await prihlas(1, kod);
+      ted = T0 + HOD; await api.tik(); texty();
+      ted = T0 + 4 * HOD;
+      await volej('POST', `sdilene/${kod}`, { op: 'odlozit', termin: T0 + HOD, na: T0 + 3 * HOD });
+      await api.tik(); await api.tik();
+      assert.deepEqual(texty(), ['Nastal odložený čas události.']);
+    });
+
+    test('kopie z telefonu: odškrtnutí ukončí připomínání, odložení se převezme', async () => {
+      const t1 = T0 + HOD; const t2 = naMs({ r: 2027, m: 3, d: 28, h: 8, min: 0 }, P);
+      const kopie = async (d) => (await volej('POST', 'sdilene', {
+        typ: 'upozorneni', kod: 'ABCD1234EFGH', telefon: { zarizeni: ID(1), jmeno: 'A', sub: sub(1) },
+        data: { nazev: 'Léky', zacatek: t1, opakovani: 'denne', pasmo: P, splneno: false, znovu: 30, predem: [10], ...d },
+      })).data;
+      await kopie({ kdy: t1, nevyrizeno: null });
+      await bez(t1 + 40 * MIN);
+      assert.deepEqual(texty(), ['Za 10 minut v 8:00.', 'Nastal čas události.', 'Událost čeká na odškrtnutí.']);
+      // Telefon, který o nastalém termínu ještě neví, ho neodškrtne.
+      assert.equal((await kopie({ nazev: 'Léky ráno', kdy: t1, nevyrizeno: null })).nevyrizeno, t1);
+      assert.equal((await kopie({ kdy: t2, nevyrizeno: t1, odlozeno: t1 + 3 * HOD })).odlozeno, t1 + 3 * HOD);
+      await bez(t1 + 3 * HOD + 5 * MIN);
+      assert.deepEqual(texty(), ['Nastal odložený čas události.']);
+      assert.equal((await kopie({ kdy: t2, nevyrizeno: null })).nevyrizeno, null);
+      await bez(t1 + 6 * HOD);
+      assert.deepEqual(texty(), []);
+      // Odložení termínu, který teprve přijde.
+      const o = await kopie({ kdy: t2 + DEN, nevyrizeno: t2, odlozeno: t2 + HOD });
+      assert.deepEqual([o.kdy, o.nevyrizeno, o.odlozeno], [t2 + DEN, t2, t2 + HOD]);
+      await bez(t2 + HOD);
+      assert.deepEqual(texty(), ['Nastal odložený čas události.']);
+    });
+
+    test('opožděné doručení se zahodí, když už odešla novější zpráva', async () => {
+      const { kod } = await noveUpozorneni({ predem: [10] });
+      await prihlas(1, kod);
+      stavPush = () => 503;
+      ted = T0 + 50 * MIN; await api.tik();
+      ted = T0 + 52 * MIN; await api.tik();
+      stavPush = () => 201;
+      ted = T0 + 60 * MIN; await api.tik(); ted += 10 * MIN; await api.tik();
+      assert.deepEqual(texty(), ['Nastal čas události.']);
+      assert.equal((await api.terminy.list()).blobs.length, 0);
+    });
+
+    test('zpráva čekající z dřívější verze se doručí', async () => {
+      const { kod } = await noveUpozorneni();
+      await prihlas(1, kod);
+      ted = T0 + HOD; stavPush = () => 503; await api.tik();
+      const [{ key }] = (await api.terminy.list()).blobs;
+      await api.terminy.setJSON(key, { cile: [ID(1)], nazev: 'Léky', kdy: T0 + HOD, pokus: 1 });
+      const z = await api.sdilene.get(kod);
+      for (const k of ['pripomenuto', 'predem', 'znovu', 'poznamka', 'odlozeno']) delete z.data[k];
+      await api.sdilene.setJSON(kod, z);
+      stavPush = () => 201; ted += 2 * MIN; await api.tik();
+      assert.deepEqual(texty(), ['Nastal čas události.']);
+    });
+
+    test('regály, obchody a kdo to vyřídí se uloží a špatný vstup se odmítne', async () => {
+      const { kod } = await novySeznam([polozka(1)]);
+      const op = (o) => volej('POST', `sdilene/${kod}`, o);
+      await op({ op: 'regal', nazev: 'Věc 1', sekce: 'Pečivo' });
+      let o = await op({ op: 'regal', nazev: 'VĚC 1', sekce: 'Mražené' });
+      assert.deepEqual(o.data.vazby, [['vec 1', 'Mražené']]);
+      o = await op({ op: 'obchod', obchod: { id: 'obchod001', nazev: 'Lidl', poradi: ['Nápoje', 'Pečivo', 'Vymyšlený'] } });
+      assert.deepEqual([o.data.obchody[0].poradi.slice(0, 3), o.data.obchody[0].poradi.length], [['Nápoje', 'Pečivo', 'Koření a dochucovadla'], 10]);
+      o = await op({ op: 'upravit', key: 'polozka1', nazev: 'Věc 1', kdo: 'Pixel' });
+      assert.equal(o.data.polozky[0].kdo, 'Pixel');
+      o = await op({ op: 'upravit', key: 'polozka1', nazev: 'Věc 1' });
+      assert.equal(o.data.polozky[0].kdo, 'Pixel', 'dřívější verze jméno nesmaže');
+      o = await op({ op: 'splnit', key: 'polozka1', splneno: true, od: { id: ID(1), jmeno: 'iPhone' } });
+      assert.equal(o.data.polozky[0].splnil, 'iPhone');
+      o = await op({ op: 'splnit', key: 'polozka1', splneno: false });
+      assert.equal(o.data.polozky[0].splnil, '');
+      for (const x of [{ op: 'regal', nazev: 'Věc', sekce: '__proto__' }, { op: 'regal', nazev: '', sekce: 'Pečivo' }, { op: 'obchod', obchod: { id: 'obchod002', nazev: '', poradi: [] } },
+        { op: 'obchod', obchod: { id: 'obchod002', nazev: 'x', poradi: 'x' } }, { op: 'upravit', key: 'polozka1', nazev: 'Věc', kdo: 'x'.repeat(41) }]) assert.equal((await op(x)).status, 400, JSON.stringify(x));
+      o = await op({ op: 'smazatObchod', id: 'obchod001' }); await op({ op: 'regal', nazev: 'vec 1', sekce: null });
+      assert.deepEqual([(await volej('GET', `sdilene/${kod}`)).data.obchody, (await volej('GET', `sdilene/${kod}`)).data.vazby], [[], []]);
+      for (const d of [{ predem: [5] }, { predem: 'x' }, { predem: ['10'] }, { znovu: 7 }, { znovu: '60' }, { poznamka: 'x'.repeat(501) }, { poznamka: 5 }]) assert.equal((await noveUpozorneni(d)).status, 400, JSON.stringify(d).slice(0, 40));
+      assert.equal((await noveUpozorneni({ poznamka: ' a\r\nb\u0000c ' })).data.poznamka, 'a\nb c');
+    });
+
+    test('změny skupiny se ohlašují otevřeným aplikacím', async () => {
+      const [g, h] = [await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'G' } }), await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'H' } })].map((x) => x.kod);
+      const od = { id: ID(1), jmeno: 'A' };
+      const nove = () => ohlasky.splice(0);
+      await volej('POST', 'sdilene', { typ: 'upozorneni', kod: 'DDDD00000001', skupina: g, od, data: { nazev: 'U', zacatek: T0 + HOD, opakovani: 'none', pasmo: P } });
+      assert.deepEqual(nove(), [[g, ID(1)]]);
+      await volej('POST', 'sdilene/DDDD00000001', { op: 'upravit', nazev: 'V', od });
+      await volej('POST', `sdilene/${g}`, { op: 'prejmenovat', nazev: 'X', od });
+      assert.deepEqual(nove(), [[g, ID(1)], [g, ID(1)]]);
+      ted = T0 + HOD; await api.tik();
+      assert.deepEqual(nove(), [[g, undefined]]);
+      await volej('POST', 'presun', { kod: 'DDDD00000001', skupina: h, od });
+      assert.deepEqual(nove(), [[g, ID(1)], [h, ID(1)]]);
+      await volej('DELETE', 'sdilene/DDDD00000001');
+      assert.deepEqual(nove(), [[h, undefined]]);
+      await prihlas(2, g); await prihlas(2, g);
+      assert.deepEqual(nove(), [[g, ID(2)]], 'jen nový telefon');
+    });
+
     test('trvalý výpadek se po dni přestane zkoušet, splněné hned', async () => {
       const a = await noveUpozorneni();
       const b = await noveUpozorneni();
@@ -583,6 +776,16 @@ sada('SQLite', async () => ({
   },
   uklid: () => {},
 }));
+
+test('data z dřívější verze: připomíná se samotný termín, nic navíc', () => {
+  const cas = { zacatek: T0, pasmo: P, kdy: T0, splneno: false, odeslano: null };
+  assert.equal(pristiZprava({ ...cas, opakovani: 'none' }), T0);
+  assert.equal(pristiZprava({ ...cas, opakovani: 'none', odeslano: T0 }), null);
+  assert.equal(pristiZprava({ ...cas, opakovani: 'denne', kdy: T0 + DEN, odeslano: T0, nevyrizeno: T0 }), T0 + DEN);
+  assert.deepEqual(naRade({ ...cas, opakovani: 'denne', kdy: T0 + DEN, nevyrizeno: T0 }, T0 + 1), { termin: T0, cas: T0, nastal: true, odlozen: false });
+  const u = proved('upozorneni', upozorneni({ nazev: 'x', zacatek: T0, opakovani: 'denne', pasmo: P }, T0 - DEN), { op: 'odlozit', termin: T0, na: T0 + 3600e3 }, T0 - DEN);
+  assert.deepEqual(naRade(u, T0 + 60e3), { termin: T0, cas: T0 + 3600e3, nastal: false, odlozen: true });
+});
 
 test('kód se přečte z odkazu i s pomlčkami, zkrácený ne', () => {
   assert.equal(prectiKod('https://x.cz/#kod=ABCD1234EFGH'), 'ABCD1234EFGH');
