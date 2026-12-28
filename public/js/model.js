@@ -1,7 +1,7 @@
 // Pravidla pro data a jejich změny. Stejný kód běží v telefonu i na serveru,
 // takže obě strany dojdou ke stejnému výsledku.
 import { dalsiTermin, platnePasmo, predTerminem, rozeberOpakovani } from './cas.js';
-import { klicNazvu, PORADI, uplnePoradi } from './sekce.js';
+import { KATEGORIE, klicNazvu, PORADI, uplnePoradi } from './sekce.js';
 
 export const LIMITY = {
   nazev: 100, poznamka: 100, poznamkaU: 500, jmeno: 40, obchodu: 10, vazeb: 300, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
@@ -14,6 +14,8 @@ export const OPAKOVANI = {
 // Barvy skupin; ukládá se pořadí, odstíny pro světlý a tmavý režim jsou ve style.css.
 export const BARVY = ['Modrá', 'Zelená', 'Fialová', 'Oranžová', 'Tyrkysová', 'Růžová', 'Okrová', 'Šedá'];
 export const DRUHY = ['seznam', 'upozorneni'];
+// Typ mění jen to, jak se seznam řadí a co nabízí; položky mají ve všech stejný tvar.
+export const TYPY_SEZNAMU = { nakup: 'Nákup', ukoly: 'Úkoly', baleni: 'Balení' };
 // Připomenutí předem a opakované připomínání do odškrtnutí, v minutách.
 export const PREDEM = { 10: '10 minut', 60: '1 hodina', 1440: '1 den', 10080: '1 týden' };
 export const ZNOVU = { 0: 'Jen jednou', 10: 'Každých 10 minut', 30: 'Každých 30 minut', 60: 'Každou hodinu', 180: 'Každé 3 hodiny' };
@@ -108,8 +110,13 @@ function obchod(v) {
 }
 
 function vazba([nazev, sekce]) {
-  if (!PORADI.includes(sekce)) throw new Chyba('Neplatný regál.');
+  if (!PORADI.includes(sekce) && !KATEGORIE.includes(sekce)) throw new Chyba('Neplatný regál.');
   return [klicNazvu(text(nazev, LIMITY.nazev, 'Název')), sekce];
+}
+
+function typSeznamu(v) {
+  if (typeof v !== 'string' || !Object.hasOwn(TYPY_SEZNAMU, v)) throw new Chyba('Neplatný typ seznamu.');
+  return v;
 }
 
 export function seznam(v, ted) {
@@ -122,7 +129,7 @@ export function seznam(v, ted) {
   if (!Array.isArray(obchody) || obchody.length > LIMITY.obchodu) throw new Chyba('Neplatné obchody.');
   if (!Array.isArray(vazby) || vazby.length > LIMITY.vazeb || !vazby.every(Array.isArray)) throw new Chyba('Neplatné regály.');
   return {
-    typ: 'nakup', nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, obchody: obchody.map(obchod), vazby: vazby.map(vazba), zmeneno: ted,
+    typ: typSeznamu(v.typ ?? 'nakup'), nazev: text(v.nazev, LIMITY.nazev, 'Název'), polozky, obchody: obchody.map(obchod), vazby: vazby.map(vazba), zmeneno: ted,
   };
 }
 
@@ -267,6 +274,13 @@ const OPERACE_SEZNAM = {
     const klice = new Set(op.klice);
     s.polozky = s.polozky.filter((p) => !(p.splneno && klice.has(p.key)));
   },
+  // Odznačí celý seznam na další cestu, nebo to vrátí. Platí jen pro položky, které telefon viděl.
+  splnitVse(s, op) {
+    if (!Array.isArray(op.klice) || op.klice.length > LIMITY.polozek) throw new Chyba('Neplatná změna.');
+    const [klice, splneno, splnil] = [new Set(op.klice), logicka(op.splneno), jmenoZe(op)];
+    for (const p of s.polozky) if (klice.has(p.key) && p.splneno !== splneno) Object.assign(p, { splneno, splnil: splneno ? splnil : '' });
+  },
+  typ(s, op) { s.typ = typSeznamu(op.typ); },
   vratit(s, op) {
     if (!Array.isArray(op.polozky)) throw new Chyba('Neplatná změna.');
     const mam = new Set(s.polozky.map((p) => p.key));

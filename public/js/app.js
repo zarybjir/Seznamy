@@ -1,10 +1,10 @@
 import * as D from './data.js';
 import { dialog, h, hlaska, ikona } from './dom.js';
-import { doSkupin, PORADI, rucniRegal, sekceProPolozku, uplnePoradi } from './sekce.js';
+import { doSkupin, oddily, rucniRegal, sekceProPolozku, uplnePoradi } from './sekce.js';
 import { navrhni, stejne } from './napoveda.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
-import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, zobrazKod, ZNOVU } from './model.js';
+import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, TYPY_SEZNAMU, zobrazKod, ZNOVU } from './model.js';
 import { iosVProhlizeci, obnovPush, stavPushe, vypniPush, zapniPush } from './push.js';
 import { jeZive, udrzujZive, zkusZive } from './zive.js';
 
@@ -38,6 +38,31 @@ function kdyText(ms) {
   const rok = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
   return `${d.toLocaleDateString('cs-CZ', { weekday: 'short', day: 'numeric', month: 'numeric', year: rok })} ${hodiny(d)}`;
 }
+
+// --- typy seznamů ---
+// Čím se typy na obrazovce liší. Řazení a návrhy mají v sekce.js a napoveda.js.
+const TYPY = {
+  nakup: {
+    popis: 'Položky se řadí podle regálů a mají množství. Po nákupu se škrtnuté smažou.', pole: 'Přidat, např. 2 l mléko', poznamka: 'Např. bez laktózy',
+    prazdny: 'Seznam je prázdný. Přidané položky se samy seřadí podle regálů.', hotovo: 'Hotovo', uklid: 'Vyprázdnit seznam', oddil: 'Regál',
+  },
+  ukoly: {
+    popis: 'Bez regálů a množství. Úkoly zůstávají v pořadí, ve kterém přibyly, a hotové se přesunou dolů.', pole: 'Přidat, např. objednat revizi kotle', poznamka: 'Např. telefon nebo adresa',
+    prazdny: 'Seznam je prázdný. Pro úkol s upozorněním v určitý čas se hodí záložka Události.', hotovo: 'Hotovo', uklid: 'Smazat hotové',
+  },
+  baleni: {
+    popis: 'Věci se řadí podle druhu, např. doklady nebo oblečení. Po cestě se seznam celý odznačí a použije znovu.', pole: 'Přidat, např. 3 trička', poznamka: 'Např. do příručního zavazadla',
+    prazdny: 'Seznam je prázdný. Přidané věci se samy seřadí podle druhu.', hotovo: 'Sbaleno', uklid: 'Odznačit vše', oddil: 'Druh',
+  },
+};
+const typSeznamu = (v) => (Object.hasOwn(TYPY, v.typ) ? v.typ : 'nakup');
+// Číslo v názvu úkolu není množství.
+const prectiVstup = (text, typ) => (typ === 'ukoly' ? { nazev: text.trim(), mnozstvi: null, jednotka: '' } : prectiPolozku(text));
+const vyberTypu = (vybrany) => {
+  const popis = h('p', { class: 'tlumene', role: 'status' }, TYPY[vybrany].popis);
+  return [h('fieldset', { class: 'volby typy', onchange: (e) => { popis.textContent = TYPY[e.target.value].popis; } }, h('legend', {}, 'Typ'),
+    Object.entries(TYPY_SEZNAMU).map(([k, t]) => h('label', {}, h('input', { type: 'radio', name: 'typ', value: k, checked: k === vybrany }), h('span', {}, t)))), popis];
+};
 
 // --- vykreslení ---
 // Obsah se mění jen při skutečné změně a zaměření zůstává na stejném prvku.
@@ -151,29 +176,33 @@ function kresliSeznamy() {
   $('seznam-potiz').hidden = !$('seznam-potiz').textContent;
 
   const splnenych = v.polozky.filter((p) => p.splneno).length;
-  $('seznam-stav').textContent = v.polozky.length ? `Hotovo ${splnenych} z ${v.polozky.length}` : '';
+  const typ = typSeznamu(v);
+  $('f-pridat').nazev.placeholder = TYPY[typ].pole;
+  $('seznam-stav').textContent = v.polozky.length ? `${TYPY[typ].hotovo} ${splnenych} z ${v.polozky.length}` : '';
   Object.assign($('seznam-postup'), { max: v.polozky.length || 1, value: splnenych, hidden: !v.polozky.length });
   kresliNavrhy();
   const sdilena = D.jeSdilena(g);
   const obchod = (v.obchody ?? []).find((o) => o.id === s.obchod);
-  $('obchod').hidden = !v.obchody?.length;
+  $('obchod').hidden = typ !== 'nakup' || !v.obchody?.length;
   vymen($('obchod'), [s.id, v.obchody, obchod?.id], () => [h('option', { value: '' }, 'Výchozí pořadí'),
     ...(v.obchody ?? []).map((o) => h('option', { value: o.id, selected: o === obchod }, o.nazev))]);
   const popis = (p) => [p.kdo && `Vyřídí: ${p.kdo}`, p.poznamka, sdilena && p.splneno && p.splnil && `Odškrtnuto: ${p.splnil}`].filter(Boolean).join(' · ');
-  vymen($('polozky'), [s.id, v.polozky, sdilena, obchod?.poradi, v.vazby], () => doSkupin(v.polozky, { poradi: obchod?.poradi, vazby: v.vazby }).map(({ sekce, polozky }) => oddil(sekce, null, polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
+  vymen($('polozky'), [s.id, typ, v.polozky, sdilena, obchod?.poradi, v.vazby], () => doSkupin(v.polozky, { typ, poradi: obchod?.poradi, vazby: v.vazby }).map(({ sekce, polozky }) => oddil(sekce, null, polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
     h('button', { type: 'button', 'data-f': `b${p.key}`, onclick: () => dialogPolozka(s.id, p) },
       h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p)), popis(p) && h('small', {}, popis(p))))))));
-  $('polozky-prazdno').textContent = v.polozky.length ? '' : 'Seznam je prázdný. Přidané položky se samy seřadí podle regálů.';
-  $('b-vyprazdnit').textContent = `Vyprázdnit seznam (${splnenych})`;
+  $('polozky-prazdno').textContent = v.polozky.length ? '' : TYPY[typ].prazdny;
+  $('b-vyprazdnit').textContent = `${TYPY[typ].uklid} (${splnenych})`;
   $('b-vyprazdnit').hidden = !splnenych;
 }
 
 // Návrh přidá přesně to, co je na něm napsané.
 function kresliNavrhy() {
   const s = aktivni();
-  const z = prectiPolozku($('f-pridat').nazev.value);
-  const navrhy = navrhni(z.nazev, stav.historie, s.id, D.zobrazeny('seznam', s).polozky)
+  const v = D.zobrazeny('seznam', s);
+  const typ = typSeznamu(v);
+  const z = prectiVstup($('f-pridat').nazev.value, typ);
+  const navrhy = navrhni(z.nazev, D.historieTypu(typ), s.id, v.polozky, typ)
     .map((n) => (z.mnozstvi === null ? n : { ...n, mnozstvi: z.mnozstvi, jednotka: z.jednotka }));
   $('navrhy').hidden = !navrhy.length;
   vymen($('navrhy'), [s.id, navrhy], () => navrhy.map((n, i) => h('button', {
@@ -321,7 +350,14 @@ function pridejPolozku(nova) {
 
 function vyprazdni() {
   const { id } = aktivni();
-  const polozky = D.zobrazeny('seznam', aktivni()).polozky.filter((p) => p.splneno);
+  const v = D.zobrazeny('seznam', aktivni());
+  const polozky = v.polozky.filter((p) => p.splneno);
+  if (typSeznamu(v) === 'baleni') {
+    const klice = polozky.map((p) => p.key);
+    zmen('seznam', id, { op: 'splnitVse', klice, splneno: false });
+    hlaska(`Odznačeno věcí: ${klice.length}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'splnitVse', klice, splneno: true }) });
+    return;
+  }
   // Co přidal někdo jiný, se do nabídky dostane po nákupu.
   for (const p of polozky) if (!stav.historie.some((x) => x.seznam === id && stejne(x.nazev, p.nazev))) D.zapamatuj(id, p);
   zmen('seznam', id, { op: 'vyprazdnit', klice: polozky.map((p) => p.key) });
@@ -381,8 +417,8 @@ const pole = (popis, prvek) => h('label', {}, popis, prvek);
 const ulozit = (text = 'Uložit') => h('button', { type: 'submit', class: 'hlavni' }, text);
 
 function dialogNovySeznam() {
-  dialog('Nový seznam', formular((d) => D.pridejSeznam(d.nazev, aktivniSkupina().id),
-    pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })),
+  dialog('Nový seznam', formular((d) => D.pridejSeznam(d.nazev, aktivniSkupina().id, d.typ),
+    pole('Název', h('input', { name: 'nazev', maxlength: 100, autofocus: true })), ...vyberTypu('nakup'),
     h('p', { class: 'tlumene' }, kdoUvidi(aktivniSkupina())), h('div', { class: 'tlacitka' }, ulozit('Vytvořit'))));
 }
 
@@ -446,15 +482,17 @@ function potvrdSmazani(typ, z) {
 function dialogMoznosti() {
   const { id } = aktivni();
   const s = D.zobrazeny('seznam', aktivni());
+  const typ = typSeznamu(s);
   const d = dialog('Možnosti seznamu',
     formular(async (v) => {
       if (v.nazev !== s.nazev) await D.zmen('seznam', id, { op: 'prejmenovat', nazev: v.nazev });
+      if (v.typ !== typ) await D.zmen('seznam', id, { op: 'typ', typ: v.typ });
       if (v.skupina !== s.skupina) D.vyberSeznam(await D.presun('seznam', id, skupinaNeboNova('seznam', v.skupina)));
     },
-    pole('Název', h('input', { name: 'nazev', value: s.nazev, maxlength: 100 })), ...vyberSkupiny('seznam', s.skupina, true),
+    pole('Název', h('input', { name: 'nazev', value: s.nazev, maxlength: 100 })), ...vyberTypu(typ), ...vyberSkupiny('seznam', s.skupina, true),
     h('div', { class: 'tlacitka' }, ulozit())),
     h('div', { class: 'sloupec' },
-      h('button', { type: 'button', onclick: () => { d.close(); dialogRegaly(id); } }, 'Pořadí regálů'),
+      typ === 'nakup' && h('button', { type: 'button', onclick: () => { d.close(); dialogRegaly(id); } }, 'Pořadí regálů'),
       h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('seznam', s); } }, 'Smazat seznam')));
 }
 
@@ -532,25 +570,28 @@ function dialogPolozka(id, p) {
   };
   const s = stav.seznamy.find((x) => x.id === id);
   const g = D.skupinaZaznamu(s);
-  const regal = rucniRegal(p.nazev, D.zobrazeny('seznam', s).vazby) ?? '';
+  const v0 = D.zobrazeny('seznam', s);
+  const typ = typSeznamu(v0);
+  const regal = rucniRegal(p.nazev, v0.vazby, typ) ?? '';
   const kdo = h('select', { name: 'kdo' });
   vyplnKdo(kdo, g, p.kdo);
   dialog('Upravit položku', formular(
     async (v) => {
-      await D.zmen('seznam', id, { op: 'upravit', key: p.key, nazev: v.nazev, mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka, poznamka: v.poznamka.trim(), kdo: v.kdo ?? p.kdo ?? '' });
-      if (v.regal !== regal) await D.zmen('seznam', id, { op: 'regal', nazev: v.nazev, sekce: v.regal || null });
-      if (v.nazev.trim() !== p.nazev) { D.zapamatuj(id, p, -1); D.zapamatuj(id, { nazev: v.nazev.trim(), mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka }); }
+      const kolik = typ === 'ukoly' ? { mnozstvi: p.mnozstvi, jednotka: p.jednotka } : { mnozstvi: prectiMnozstvi(v.mnozstvi), jednotka: v.jednotka };
+      await D.zmen('seznam', id, { op: 'upravit', key: p.key, nazev: v.nazev, ...kolik, poznamka: v.poznamka.trim(), kdo: v.kdo ?? p.kdo ?? '' });
+      if (typ !== 'ukoly' && v.regal !== regal) await D.zmen('seznam', id, { op: 'regal', nazev: v.nazev, sekce: v.regal || null });
+      if (v.nazev.trim() !== p.nazev) { D.zapamatuj(id, p, -1); D.zapamatuj(id, { nazev: v.nazev.trim(), ...kolik }); }
     },
     pole('Název', h('input', { name: 'nazev', value: p.nazev, maxlength: 100 })),
-    h('div', { class: 'dvojice' },
+    typ !== 'ukoly' && h('div', { class: 'dvojice' },
       h('div', { class: 'pole' }, 'Množství', h('div', { class: 'krokovani' },
         h('button', { type: 'button', 'aria-label': 'Snížit množství', onclick: () => krok(-1) }, ikona('minus')), mnozstvi,
         h('button', { type: 'button', 'aria-label': 'Zvýšit množství', onclick: () => krok(1) }, ikona('plus')))),
       h('label', { class: 'pole' }, 'Jednotka', h('select', { name: 'jednotka' }, volbyJednotek(p.jednotka)))),
-    pole('Poznámka', h('input', { name: 'poznamka', value: p.poznamka ?? '', maxlength: LIMITY.poznamka, placeholder: 'Např. bez laktózy' })),
+    pole('Poznámka', h('input', { name: 'poznamka', value: p.poznamka ?? '', maxlength: LIMITY.poznamka, placeholder: TYPY[typ].poznamka })),
     (D.jeSdilena(g) || p.kdo) && pole('Vyřídí', kdo),
-    pole('Regál', h('select', { name: 'regal' }, h('option', { value: '' }, `Podle názvu (${sekceProPolozku(p.nazev)})`),
-      PORADI.map((x) => h('option', { value: x, selected: x === regal }, x)))),
+    typ !== 'ukoly' && pole(TYPY[typ].oddil, h('select', { name: 'regal' }, h('option', { value: '' }, `Podle názvu (${sekceProPolozku(p.nazev, typ)})`),
+      oddily(typ).map((x) => h('option', { value: x, selected: x === regal }, x)))),
     h('div', { class: 'tlacitka' },
       h('button', { type: 'button', class: 'nebezpecne', onclick: (e) => {
         e.currentTarget.closest('dialog').close();
@@ -805,7 +846,7 @@ $('f-pridat').addEventListener('submit', (e) => {
   const vstup = pole.value;
   if (!vstup.trim()) return;
   pole.value = '';
-  pridejPolozku(prectiPolozku(vstup)).catch((x) => {
+  pridejPolozku(prectiVstup(vstup, typSeznamu(D.zobrazeny('seznam', aktivni())))).catch((x) => {
     nahlas(x);
     if (!pole.value) pole.value = vstup; // neuložený text se nesmí ztratit
     kresliNavrhy();

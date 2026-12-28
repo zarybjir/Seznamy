@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doSkupin, klicNazvu, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
+import { doSkupin, KATEGORIE, klicNazvu, oddily, OSTATNI, sekceProPolozku } from '../public/js/sekce.js';
 import { prectiPolozku } from '../public/js/vstup.js';
 
 const OCEKAVANO = {
@@ -29,6 +29,19 @@ test('vlastní pořadí regálů a ručně zařazená položka', () => {
   const polozky = [{ nazev: 'mléko' }, { nazev: 'Chleba' }, { nazev: 'Dýmka' }];
   const s = doSkupin(polozky, { poradi: ['Pečivo', 'Nesmysl'], vazby: [[klicNazvu('dýmka'), 'Nápoje']] });
   assert.deepEqual(s.map((x) => [x.sekce, x.polozky.length]), [['Pečivo', 1], ['Mléčné a chlazené', 1], ['Nápoje', 1]]);
+});
+
+test('balení se dělí podle druhu věci, úkoly na zbývající a hotové', () => {
+  const kam = { 'Občanský průkaz': 0, 'pasy': 0, 'Kartička pojišťovny': 0, 'Klíče od chaty': 0, 'Léky': 1, 'Tablety na bolest': 1, 'Nabíječka': 2, 'tablet': 2, 'Trička': 3, 'Pásek': 3, 'Sluneční brýle': 3, 'Boty do vody': 3,
+    'Zubní pasta': 4, 'Opalovací krém': 4, 'Karty': 5, 'Hračky': 5, 'Láhev na pití': 5, 'Svačina': 6, 'Cosi': 7 };
+  for (const [nazev, i] of Object.entries(kam)) assert.equal(sekceProPolozku(nazev, 'baleni'), KATEGORIE[i], nazev);
+  const polozky = [{ nazev: 'Boty' }, { nazev: 'Pas' }, { nazev: 'Cosi' }];
+  // Regál zapsaný, když byl seznam nákupní, balení neovlivní.
+  const vazby = [[klicNazvu('Boty'), 'Nápoje'], [klicNazvu('Cosi'), 'Elektronika']];
+  assert.deepEqual(doSkupin(polozky, { typ: 'baleni', vazby }).map((s) => s.sekce), ['Doklady a peníze', 'Elektronika', 'Oblečení a boty']);
+  const ukoly = doSkupin([{ nazev: 'b', splneno: false }, { nazev: 'a', splneno: true }, { nazev: 'Mléko', splneno: false }], { typ: 'ukoly' });
+  assert.deepEqual(ukoly.map((s) => [s.sekce, s.polozky.map((p) => p.nazev)]), [['Zbývá', ['b', 'Mléko']], ['Hotovo', ['a']]]);
+  assert.deepEqual([oddily().length, oddily('baleni'), oddily('ukoly')], [10, KATEGORIE, []]);
 });
 
 test('množství se přečte z jednoho pole', () => {

@@ -22,6 +22,15 @@ test('návrhy: psaní bez háčků, vlastní položky před běžnými, bez opak
   assert.deepEqual(nazvy('obv', [h('Obvaz', 1, 'b')], 'a', []), ['Obvaz'], 'i z jiného seznamu');
 });
 
+test('návrhy podle typu: balení nabízí věci na cestu i bez textu, úkoly jen dřívější při psaní', () => {
+  const prazdne = navrhni('', [h('Dron', 1)], 'a', [{ nazev: 'Léky' }], 'baleni');
+  assert.deepEqual([prazdne.length, prazdne[0].nazev, prazdne.some((x) => x.nazev === 'Léky')], [8, 'Dron', false]);
+  assert.deepEqual(nazvy('nab', [], 'a', [], 'baleni'), ['Nabíječka']);
+  assert.deepEqual(nazvy('nab', [], 'a', []), []);
+  const ukoly = [h('Zaplatit nájem', 1)];
+  assert.deepEqual([nazvy('', ukoly, 'a', [], 'ukoly'), nazvy('zap', ukoly, 'a', [], 'ukoly'), nazvy('ml', ukoly, 'a', [], 'ukoly')], [[], ['Zaplatit nájem'], []]);
+});
+
 test('barva skupiny: ověření, změna a doplnění jen tam, kde chybí', () => {
   assert.equal(skupina({ nazev: 'Doma', barva: 2 }, 1).barva, 2);
   assert.equal('barva' in skupina({ nazev: 'Doma' }, 1), false);

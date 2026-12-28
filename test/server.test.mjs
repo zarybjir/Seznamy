@@ -691,6 +691,28 @@ function sada(nazev, pripravUloziste) {
       assert.equal((await noveUpozorneni({ poznamka: ' a\r\nb\u0000c ' })).data.poznamka, 'a\nb c');
     });
 
+    test('typ seznamu: založení, změna, odznačení všeho a dřívější záznam bez typu', async () => {
+      const zaloz = (typ) => volej('POST', 'sdilene', { typ: 'seznam', data: { nazev: 'Chorvatsko', typ, polozky: [polozka(1), polozka(2), polozka(3)] } });
+      for (const typ of ['x', '__proto__', 5, null, ['nakup']]) if (typ !== null) assert.equal((await zaloz(typ)).status, 400, String(typ));
+      assert.equal((await zaloz(undefined)).data.typ, 'nakup');
+      const { kod, data } = await zaloz('baleni');
+      assert.equal(data.typ, 'baleni');
+      const op = (o) => volej('POST', `sdilene/${kod}`, o);
+      const od = { id: ID(1), jmeno: 'iPhone' };
+      const stav = (d) => d.polozky.map((p) => [p.splneno, p.splnil]);
+      let o = await op({ op: 'splnitVse', klice: ['polozka1', 'polozka2', 'uzneni00'], splneno: true, od });
+      assert.deepEqual(stav(o.data), [[true, 'iPhone'], [true, 'iPhone'], [false, '']]);
+      await op({ op: 'splnit', key: 'polozka3', splneno: true, od: { ...od, jmeno: 'Pixel' } });
+      // Co mezitím zabalil druhý telefon, zůstane zabalené. Opakované odeslání nevadí.
+      for (let i = 0; i < 2; i++) o = await op({ op: 'splnitVse', klice: ['polozka1', 'polozka2'], splneno: false, od });
+      assert.deepEqual(stav(o.data), [[false, ''], [false, ''], [true, 'Pixel']]);
+      for (const x of [{ op: 'splnitVse', klice: 'x', splneno: true }, { op: 'splnitVse', klice: [], splneno: 1 }, { op: 'typ', typ: 'toString' }, { op: 'typ' }]) assert.equal((await op(x)).status, 400, JSON.stringify(x));
+      o = await op({ op: 'regal', nazev: 'Věc 1', sekce: 'Elektronika' });
+      assert.deepEqual(o.data.vazby, [['vec 1', 'Elektronika']]);
+      o = await op({ op: 'typ', typ: 'ukoly' });
+      assert.deepEqual([o.data.typ, o.data.polozky.length], ['ukoly', 3]);
+    });
+
     test('změny skupiny se ohlašují otevřeným aplikacím', async () => {
       const [g, h] = [await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'G' } }), await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'H' } })].map((x) => x.kod);
       const od = { id: ID(1), jmeno: 'A' };

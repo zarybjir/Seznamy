@@ -138,6 +138,7 @@ summary { display: flex; align-items: center; min-height: 2.75rem; font-weight: 
 summary::before { content: ''; width: .5rem; height: .5rem; margin: 0 .75rem 0 .25rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
 [open] > summary::before { transform: rotate(45deg); }
 .predem { grid-template-columns: repeat(4, 1fr); gap: .375rem; }
+.typy { grid-template-columns: repeat(3, 1fr); }
 .predem span { font-size: .9375rem; }
 .poradi { list-style: none; padding: 0; }
 .poradi li { display: flex; align-items: center; min-height: 2.875rem; }

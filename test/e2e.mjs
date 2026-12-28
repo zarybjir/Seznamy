@@ -87,9 +87,10 @@ async function novaSkupina(p, nazev, tl = 'Vytvořit') {
   await p.fill('dialog [name=nazev]', nazev);
   await tlacitko(p, tl).click();
 }
-async function novySeznam(p, nazev) {
+async function novySeznam(p, nazev, typ) {
   await (await p.isVisible('#ouska') ? p.click('[data-f=novy]') : p.click('#b-prvni'));
   await p.fill('dialog [name=nazev]', nazev);
+  if (typ) await p.locator('dialog .typy label').filter({ hasText: typ }).click();
   await p.click('dialog [type=submit]');
   await cekejNa(() => p.textContent('#seznam-nazev'), nazev);
 }
@@ -507,7 +508,7 @@ async function barvyAVylepseni() {
     await c.p.goto(`${o.web.adresa}/#kod=${await kod('Domácnost')}`);
     await cekejNa(() => skupiny(c.p), ['Domácnost']);
     await c.p.click('[data-f=novy]');
-    assert.equal(await c.p.textContent('dialog .tlumene'), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
+    assert.equal(await c.p.locator('dialog .tlumene').last().textContent(), 'Uvidí všichni ve sdílené skupině „Domácnost“.');
     await zavri(c.p);
     await c.p.click('[data-zalozka=upozorneni]');
     await skupina(c.p, 'Vše').click();
@@ -1205,8 +1206,93 @@ async function spolecnyNakup() {
   await o.web.zavri();
 }
 
+// Seznam úkolů a balení.
+async function typySeznamu() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  const navrhy = (p) => p.locator('#navrhy button').allTextContents();
+  const pridejText = async (p, t) => { await p.fill('#f-pridat [name=nazev]', t); await p.click('#f-pridat [type=submit]'); await cekejNa(async () => (await nazvy(p)).length > 0, true); };
+  await novaSkupina(a.p, 'Rodina');
+
+  await krok('úkoly: bez regálů a množství, hotové jdou dolů, smazání jde vrátit', async () => {
+    await (await a.p.isVisible('#ouska') ? a.p.click('[data-f=novy]') : a.p.click('#b-prvni'));
+    await a.p.fill('dialog [name=nazev]', 'Dům');
+    assert.match(await a.p.textContent('dialog .typy + p'), /regálů a mají množství/);
+    await a.p.locator('dialog .typy label').filter({ hasText: 'Úkoly' }).click();
+    assert.match(await a.p.textContent('dialog .typy + p'), /Bez regálů a množství/);
+    await snimek(a.p, '40-novy-seznam');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => a.p.textContent('#seznam-nazev'), 'Dům');
+    for (const t of ['Zavolat instalatéra', '2 lampy opravit', 'Koupit mléko']) await pridejText(a.p, t);
+    await cekejNa(() => nazvy(a.p), ['Zavolat instalatéra', '2 lampy opravit', 'Koupit mléko']);
+    assert.deepEqual(await navrhy(a.p), []);
+    await radek(a.p, 'Zavolat').locator('label').click();
+    await cekejNa(() => nazvy(a.p), ['2 lampy opravit', 'Koupit mléko', 'Zavolat instalatéra']);
+    assert.deepEqual(await regaly(a.p), ['Zbývá', 'Hotovo']);
+    await radek(a.p, 'lampy').locator('button').click();
+    for (const n of ['mnozstvi', 'jednotka', 'regal']) assert.equal(await a.p.locator(`dialog [name=${n}]`).count(), 0, n);
+    await a.p.fill('dialog [name=poznamka]', 'žárovka E27');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => radek(a.p, 'lampy').locator('small').allTextContents(), ['žárovka E27']);
+    await snimek(a.p, '41-ukoly');
+    await a.p.click('#b-moznosti');
+    assert.equal(await tlacitko(a.p, 'Pořadí regálů').count(), 0);
+    await zavri(a.p);
+    assert.equal(await a.p.textContent('#b-vyprazdnit'), 'Smazat hotové (1)');
+    await a.p.click('#b-vyprazdnit');
+    await cekejNa(async () => (await nazvy(a.p)).length, 2);
+    await a.p.click('#hlaska button');
+    await cekejNa(async () => (await nazvy(a.p)).length, 3);
+  });
+
+  await krok('balení: druhy věcí, návrhy a odznačení na další cestu na obou telefonech', async () => {
+    await novySeznam(a.p, 'Chorvatsko', 'Balení');
+    assert.equal((await navrhy(a.p)).length, 8);
+    await a.p.locator('#navrhy button').filter({ hasText: 'Nabíječka' }).click();
+    await cekejNa(() => nazvy(a.p), ['Nabíječka']);
+    for (const t of ['3 trička', 'Pas', 'Dron']) await pridejText(a.p, t);
+    await cekejNa(() => regaly(a.p), ['Doklady a peníze', 'Elektronika', 'Oblečení a boty', 'Ostatní']);
+    await radek(a.p, 'Dron').locator('button').click();
+    assert.equal(await a.p.locator('dialog [name=regal] option:checked').textContent(), 'Podle názvu (Ostatní)');
+    await a.p.selectOption('dialog [name=regal]', 'Výbava a zábava');
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(async () => (await regaly(a.p)).at(-1), 'Výbava a zábava');
+    const kod = await sdilejSkupinu(a.p); await zavri(a.p);
+    await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(async () => (await ouska(b.p)).length, 2);
+    await b.p.locator('#ouska button').filter({ hasText: 'Chorvatsko' }).click();
+    await cekejNa(() => regaly(b.p), ['Doklady a peníze', 'Elektronika', 'Oblečení a boty', 'Výbava a zábava']);
+    for (const n of ['Pas', 'Dron']) await radek(b.p, n).locator('label').click();
+    await cekejNa(async () => (await skrtnute(a.p)).length, 2);
+    assert.match(await a.p.textContent('#seznam-stav'), /^Sbaleno 2 z 4/);
+    await snimek(a.p, '42-baleni');
+    await a.p.click('#b-vyprazdnit');
+    for (const t of [a, b]) await cekejNa(async () => [(await nazvy(t.p)).length, await skrtnute(t.p)], [4, []]);
+    assert.match(await a.p.textContent('#hlaska span'), /Odznačeno věcí: 2/);
+    await a.p.click('#hlaska button');
+    for (const t of [a, b]) await cekejNa(async () => (await skrtnute(t.p)).length, 2);
+  });
+
+  await krok('typ jde změnit, položky zůstanou a změna platí i pro druhý telefon', async () => {
+    await b.p.click('#b-moznosti');
+    await b.p.locator('dialog .typy label').filter({ hasText: 'Nákup' }).click();
+    await b.p.setViewportSize({ width: 320, height: 640 });
+    assert.ok(await b.p.evaluate(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth && [...d.querySelectorAll('.typy span')].every((s) => s.scrollWidth <= s.clientWidth); }), 'typy se vejdou');
+    await b.p.setViewportSize({ width: 390, height: 844 });
+    await b.p.click('dialog [type=submit]');
+    for (const t of [a, b]) await cekejNa(() => t.p.textContent('#b-vyprazdnit'), 'Vyprázdnit seznam (2)');
+    assert.equal((await nazvy(a.p)).length, 4);
+    // Seznam na telefonu z doby před typy je nákupní.
+    await a.p.evaluate(() => { const s = JSON.parse(localStorage.seznamy_seznamy); for (const x of s) delete x.typ; localStorage.seznamy_seznamy = JSON.stringify(s); });
+    await a.ctx.setOffline(true); await a.p.reload();
+    await cekejNa(() => a.p.getAttribute('#f-pridat [name=nazev]', 'placeholder'), 'Přidat, např. 2 l mléko');
+    await a.ctx.setOffline(false);
+  });
+  await o.web.zavri();
+}
+
 // CAST=název spustí jedinou část.
-const casti = [spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
+const casti = [typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
 const vysledky = await Promise.allSettled(casti.filter((f) => !process.env.CAST || f.name === process.env.CAST).map((f) => f()));
 await prohlizec.close();
 await rm(koren, { recursive: true });

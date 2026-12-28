@@ -35,7 +35,7 @@ function nactiVse() {
   // Změny sdílených záznamů, které server ještě nepotvrdil: { uid, kod, typ, id, op }.
   // Čekají i přes zavření aplikace a odcházejí v pořadí, v jakém vznikly.
   stav.cekajici = cti('cekajici', []);
-  // Dřív přidané položky pro našeptávání: { seznam, nazev, mnozstvi, jednotka, pocet, naposled }.
+  // Dřív přidané položky pro našeptávání: { seznam, typ, nazev, mnozstvi, jednotka, pocet, naposled }.
   stav.historie = cti('historie', []);
   vnorDoSkupin();
   rozdelMistni();
@@ -179,7 +179,7 @@ export async function zmen(typ, id, op) {
   const z = najdi(typ, id);
   if (!z) return;
   if (typ === 'skupina' && z.prevest) throw neprevedena();
-  if (op.op === 'splnit' || op.op === 'vyridit') op = { ...op, jmeno: stav.nastaveni.jmeno };
+  if (['splnit', 'splnitVse', 'vyridit'].includes(op.op)) op = { ...op, jmeno: stav.nastaveni.jmeno };
   const vysledek = proved(typ, zobrazeny(typ, z), op, Date.now());
   if (!z.sdilenyKod) {
     Object.assign(z, vysledek);
@@ -285,10 +285,13 @@ export function pridejSkupinu(nazev, druh, barva = volnaBarva(druh)) {
 export function zapamatuj(seznam, { nazev, mnozstvi, jednotka }, smer = 1) {
   const z = stav.historie.find((x) => x.seznam === seznam && x.nazev === nazev);
   if (z) Object.assign(z, { pocet: z.pocet + smer, ...(smer > 0 && { mnozstvi, jednotka, naposled: Date.now() }) });
-  else if (smer > 0) stav.historie.push({ seznam, nazev, mnozstvi, jednotka, pocet: 1, naposled: Date.now() });
+  else if (smer > 0) stav.historie.push({ seznam, typ: najdi('seznam', seznam)?.typ, nazev, mnozstvi, jednotka, pocet: 1, naposled: Date.now() });
   stav.historie = stav.historie.filter((x) => x.pocet > 0).sort((a, b) => b.naposled - a.naposled).slice(0, 400);
   uloz();
 }
+
+// Našeptává se jen ze seznamů stejného typu. Uložený typ platí pro už smazané seznamy.
+export const historieTypu = (typ) => stav.historie.filter((x) => (najdi('seznam', x.seznam)?.typ ?? x.typ ?? 'nakup') === typ);
 
 export function vyberSeznam(id) {
   const g = najdi('seznam', id) && skupinaZaznamu(najdi('seznam', id));
@@ -311,9 +314,9 @@ function overMisto(skupina, pridat = 1) {
 }
 
 // Nový záznam je hned v telefonu. Do sdílené skupiny ho odešle synchronizace.
-export function pridejSeznam(nazev, skupina) {
+export function pridejSeznam(nazev, skupina, typ) {
   overMisto(skupina);
-  const s = { id: noveId(), skupina, sdilenyKod: null, ...overSeznam({ nazev, polozky: [] }, Date.now()) };
+  const s = { id: noveId(), skupina, sdilenyKod: null, ...overSeznam({ nazev, typ, polozky: [] }, Date.now()) };
   stav.seznamy.push(s);
   vyberSeznam(s.id);
   synchronizuj();
@@ -659,10 +662,10 @@ async function odesliZaznam(typ, id) {
   const g = z && skupinaZaznamu(z);
   if (!g?.sdilenyKod || z.sdilenyKod) return;
   if (!z.odesilani) {
-    const { nazev, polozky, obchody, vazby, ...u } = structuredClone(z);
+    const { nazev, typ: druh, polozky, obchody, vazby, ...u } = structuredClone(z);
     z.odesilani = {
       kod: novyKod(crypto.getRandomValues(new Uint8Array(12))), ops: [],
-      data: typ === 'seznam' ? { nazev, polozky, obchody, vazby } : { nazev, ...Object.fromEntries(POLE_UDALOSTI.map((k) => [k, u[k]])) },
+      data: typ === 'seznam' ? { nazev, typ: druh, polozky, obchody, vazby } : { nazev, ...Object.fromEntries(POLE_UDALOSTI.map((k) => [k, u[k]])) },
     };
     uloz();
   }

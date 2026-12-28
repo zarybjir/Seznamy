@@ -35,7 +35,7 @@ Tvary:
 
 ```
 Skupina   { id, nazev, druh: seznam|upozorneni, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
-Seznam    { id, skupina, typ: nakup, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno,
+Seznam    { id, skupina, typ: nakup|ukoly|baleni, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno,
             obchody: [{ id, nazev, poradi: [regál] }], vazby: [[název bez háčků, regál]], obchod (jen v telefonu) }
 Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno, kdo, splnil }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
@@ -78,6 +78,11 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Položky se samy řadí do regálů v pořadí z Kuchapky. Položku jde zařadit do jiného regálu;
   platí to pro její název, tedy i příště. Seznam může mít až 10 obchodů s vlastním pořadím
   regálů. Obchody jsou společné, který platí, si volí každý telefon sám.
+- Seznam má typ, který se volí při založení a jde změnit v možnostech; položky při tom zůstanou.
+  - Nákup: regály, obchody a množství. Po nákupu se škrtnuté smažou.
+  - Úkoly: bez regálů a množství, v pořadí přidání. Hotové se přesunou dolů a smažou tlačítkem.
+  - Balení: řadí se podle druhu věci, má množství a nabízí běžné věci na cestu. Po cestě se
+    celé odznačí a zůstane na příště.
 - Sdílený seznam jde měnit i bez připojení. Změny jsou hned vidět a odejdou samy.
 - Ve sdílené skupině jde u položky a události určit, kdo ji vyřídí. U odškrtnuté je vidět, kdo ji odškrtl.
 - Změna od druhého telefonu se v otevřené appce ukáže hned.
@@ -116,7 +121,6 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Skupina, která má seznamy i události zároveň.
 - Sdílení jednotlivých seznamů, událostí nebo položek — sdílí se vždy celá skupina.
 - Widget na plochu iPhonu.
-- Jiné typy seznamů než nákupní (struktura to ale nesmí zabetonovat).
 
 ## Hotovo znamená
 
@@ -228,10 +232,12 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - 2026-12-28: Připomínání do odškrtnutí končí po týdnu. Důvod: zapomenutá událost by se
   připomínala navždy.
 - 2026-12-28: Zálohování do souboru se zatím nedělá. Důvod: ze seznamu návrhů nebylo vybrané.
+- 2026-12-28: Typy seznamů mají stejný tvar dat a liší se jen řazením a nabídkou. Důvod: typ
+  jde kdykoli změnit bez ztráty položek a sdílení i práce bez signálu platí pro všechny stejně.
+- 2026-12-28: Úkol v seznamu nemá termín. Důvod: na věci s časem a upozorněním jsou Události.
 
 ## Později
 
 - Záloha nesdílených dat do souboru a obnova v novém telefonu.
 - Widget na plochu iPhonu nad sdíleným seznamem.
 - Tlačítko v Kuchapce, které pošle označené suroviny do seznamu.
-- Další typy seznamů (úkoly, balicí seznam).
