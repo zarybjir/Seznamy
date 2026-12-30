@@ -2,7 +2,7 @@
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
 import { dalsiTermin, mistniCas, predTerminem } from '../public/js/cas.js';
-import { Chyba, LIMITY, klic, novyKod, posunTermin, prectiKod, prevezmiKdy, prevezmiPrubeh, pristiZprava, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
+import { cekajiciDotaz, Chyba, LIMITY, klic, novyKod, posunTermin, prectiKod, prevezmiKdy, prevezmiPrubeh, pristiZprava, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
 
 const MINUTA = 60_000;
 
@@ -440,8 +440,13 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
   // nová nahradí předchozí a zvuk má jen první z nich.
   async function zmenSdilene(kod, op) {
     let davka = null;
+    let dotaz = null; // „Kde jsi?“, který touhle změnou vznikl
+    let tazatel = null; // kdo na odpověď čekal
     const { typ, data, skupina: kodSkupiny } = await zmenZaznam(kod, (z) => proved(z.typ, z.data, op, ted()), (z, nova) => {
-      davka = null; // funkce může při souběhu proběhnout víckrát
+      // Funkce může při souběhu proběhnout víckrát.
+      davka = null;
+      dotaz = op.op === 'kde' && nova.dotaz.kdy !== z.data.dotaz?.kdy ? nova.dotaz : null;
+      tazatel = op.op === 'misto' && !cekajiciDotaz(nova, op.od?.id, ted()) ? cekajiciDotaz(z.data, op.od?.id, ted()) : null;
       const od = op.od?.id;
       if (op.op !== 'pridat' || op.tise || typeof od !== 'string' || !/^[a-z0-9]{8,40}$/.test(od)) return undefined;
       if (nova.polozky.length === z.data.polozky.length) return undefined; // opakovaný požadavek
@@ -465,6 +470,18 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
           url: `/#kod=${kod}`, tag: kod, tise: davka.length > 1,
         }, 1);
       } catch (e) { console.error('oznámení položky', e.message); }
+    }
+    if (dotaz) {
+      const cile = (await telefony(kodSkupiny ?? kod)).filter((t) => t.id !== dotaz.id);
+      const { doruceno } = await posliNa(kodSkupiny ?? kod, cile, { titul: 'Kde jsi?', text: `Ptá se ${dotaz.jmeno} (${data.nazev})`, url: `/#kde=${kod}`, tag: `${kod}-kde` }, 1);
+      return { typ, data, doruceno };
+    }
+    if (tazatel) {
+      try {
+        const { jmeno, misto } = data.mista.find((m) => m.id === op.od.id);
+        const cile = (await telefony(kodSkupiny ?? kod)).filter((t) => t.id === tazatel.id);
+        await posliNa(kodSkupiny ?? kod, cile, { titul: `${jmeno}: ${misto}`, text: data.nazev, url: `/#kod=${kod}`, tag: `${kod}-kde` }, 1);
+      } catch (e) { console.error('odpověď na dotaz', e.message); }
     }
     return { typ, data };
   }

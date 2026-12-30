@@ -1,10 +1,10 @@
 import * as D from './data.js';
 import { dialog, h, hlaska, ikona } from './dom.js';
-import { doSkupin, oddily, rucniRegal, sekceProPolozku, uplnePoradi } from './sekce.js';
+import { doSkupin, oddily, OSTATNI, rucniRegal, sekceProPolozku, uplnePoradi } from './sekce.js';
 import { navrhni, stejne } from './napoveda.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
-import { BARVY, Chyba, DNY, JEDNOTKY, LIMITY, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, TYPY_SEZNAMU, zobrazKod, ZNOVU } from './model.js';
+import { BARVY, cekajiciDotaz, Chyba, DNY, JEDNOTKY, LIMITY, MISTA, MISTO_PLATI, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, TYPY_SEZNAMU, zobrazKod, ZNOVU } from './model.js';
 import { iosVProhlizeci, obnovPush, stavPushe, vypniPush, zapniPush } from './push.js';
 import { jeZive, udrzujZive, zkusZive } from './zive.js';
 
@@ -186,6 +186,7 @@ function kresliSeznamy() {
   $('obchod').hidden = typ !== 'nakup' || !v.obchody?.length;
   vymen($('obchod'), [s.id, v.obchody, obchod?.id], () => [h('option', { value: '' }, 'Výchozí pořadí'),
     ...(v.obchody ?? []).map((o) => h('option', { value: o.id, selected: o === obchod }, o.nazev))]);
+  kresliKde(s, v, g);
   const popis = (p) => [p.kdo && `Vyřídí: ${p.kdo}`, p.poznamka, sdilena && p.splneno && p.splnil && `Odškrtnuto: ${p.splnil}`].filter(Boolean).join(' · ');
   vymen($('polozky'), [s.id, typ, v.polozky, sdilena, obchod?.poradi, v.vazby], () => doSkupin(v.polozky, { typ, poradi: obchod?.poradi, vazby: v.vazby }).map(({ sekce, polozky }) => oddil(sekce, null, polozky.map((p) => h('li', { class: p.splneno && 'splneno' },
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
@@ -194,6 +195,54 @@ function kresliSeznamy() {
   $('polozky-prazdno').textContent = v.polozky.length ? '' : TYPY[typ].prazdny;
   $('b-vyprazdnit').textContent = `${TYPY[typ].uklid} (${splnenych})`;
   $('b-vyprazdnit').hidden = !splnenych;
+}
+
+// Kde v obchodě jsou ostatní: podle poslední odškrtnuté položky nebo odpovědi na dotaz.
+function kresliKde(s, v, g) {
+  const ja = stav.nastaveni.zarizeni;
+  const ted = Date.now();
+  const mista = (v.mista ?? []).filter((m) => m.id !== ja && m.kdy > ted - MISTO_PLATI).sort((a, b) => b.kdy - a.kdy);
+  const ostatni = (g.telefony ?? []).filter((t) => t.id !== ja);
+  const videt = typSeznamu(v) === 'nakup' && Boolean(s.sdilenyKod) && mista.length + ostatni.length > 0;
+  const pred = (ms) => { const n = Math.floor((ted - ms) / 60_000); return n < 1 ? 'právě teď' : `před ${n} min`; };
+  const radky = mista.map((m) => [`${m.jmeno}: ${m.misto}`, pred(m.kdy)]);
+  if (!radky.length) radky.push([`${ostatni.map((t) => t.jmeno).join(', ')}:`, 'místo v obchodě není známé']);
+  const dotaz = cekajiciDotaz(v, ja, ted);
+  // Vlastní dotaz čeká, dokud neodpoví aspoň jeden telefon.
+  const cekam = v.dotaz?.id === ja && ostatni.length > 0 && ostatni.every((t) => cekajiciDotaz(v, t.id, ted));
+  $('kde').hidden = !videt;
+  vymen($('kde'), videt && [s.id, radky, dotaz, cekam], () => (videt ? [
+    dotaz && h('div', { class: 'banner' }, h('p', {}, `Kde jsi? Ptá se ${dotaz.jmeno}.`),
+      h('div', {}, h('button', { type: 'button', 'data-f': 'odpovedet', onclick: () => dialogKde(s.id) }, 'Odpovědět'))),
+    h('div', { class: 'kde' },
+      h('div', {}, radky.map(([kdo, kdy]) => h('p', {}, kdo, ' ', h('small', {}, kdy))), cekam && h('p', {}, h('small', {}, 'Dotaz odeslán, čeká se na odpověď.'))),
+      h('button', { type: 'button', 'data-f': 'kde', onclick: (e) => zeptejSe(s.id, e.currentTarget) }, 'Kde jsi?')),
+  ].filter(Boolean) : []));
+}
+
+async function zeptejSe(id, tlacitko) {
+  tlacitko.disabled = true;
+  try {
+    const doruceno = await D.zeptejSe(id);
+    if (doruceno === 0) hlaska('Notifikace nikomu nepřišla. Dotaz se ukáže v otevřeném seznamu.');
+    else hlaska(doruceno ? 'Dotaz odeslán.' : 'Dotaz už je odeslaný.');
+  } catch (x) { nahlas(x); }
+  tlacitko.disabled = false;
+}
+
+function dialogKde(id) {
+  const s = stav.seznamy.find((x) => x.id === id);
+  if (!s || document.querySelector('dialog .mista')) return;
+  const v = D.zobrazeny('seznam', s);
+  const obchod = v.obchody?.find((o) => o.id === s.obchod);
+  const vyber = (misto) => h('button', { type: 'button', onclick: () => {
+    d.close();
+    zmen('seznam', id, { op: 'misto', misto });
+    hlaska(`Místo odesláno: ${misto}`);
+  } }, misto);
+  const d = dialog('Kde jsi?', h('div', { class: 'sloupec' },
+    h('p', { class: 'tlumene' }, 'Vybrané místo uvidí všichni ve sdílené skupině.'),
+    h('div', { class: 'mista' }, [...MISTA, ...uplnePoradi(obchod?.poradi).filter((x) => x !== OSTATNI)].map(vyber))));
 }
 
 // Návrh přidá přesně to, co je na něm napsané.
@@ -876,8 +925,11 @@ function obnovVidene() {
 }
 
 function otevriAdresu(hash) {
+  // Dotaz „Kde jsi?“ z notifikace: otevře seznam a rovnou výběr místa.
+  const kde = prectiKod(hash.match(/[#&]kde=([^&]+)/)?.[1]);
   const kod = /[#&]kod=/.test(hash) && prectiKod(hash);
-  if (kod) pripoj(kod).catch(nahlas);
+  if (kde) pripoj(kde).then(() => { const s = stav.seznamy.find((x) => x.sdilenyKod === kde); if (s) dialogKde(s.id); }).catch(nahlas);
+  else if (kod) pripoj(kod).catch(nahlas);
   else if (/[#&]kod=/.test(hash)) hlaska('Odkaz obsahuje neplatný kód.');
   else if (hash.includes('upozorneni')) nastav({ zalozka: 'upozorneni', skupinaU: null });
   if (location.hash) history.replaceState(null, '', '/');

@@ -1,7 +1,7 @@
 // Pravidla pro data a jejich změny. Stejný kód běží v telefonu i na serveru,
 // takže obě strany dojdou ke stejnému výsledku.
 import { dalsiTermin, platnePasmo, predTerminem, rozeberOpakovani } from './cas.js';
-import { KATEGORIE, klicNazvu, PORADI, uplnePoradi } from './sekce.js';
+import { KATEGORIE, klicNazvu, OSTATNI, PORADI, uplnePoradi, zaradPolozku } from './sekce.js';
 
 export const LIMITY = {
   nazev: 100, poznamka: 100, poznamkaU: 500, jmeno: 40, obchodu: 10, vazeb: 300, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
@@ -16,6 +16,10 @@ export const BARVY = ['Modrá', 'Zelená', 'Fialová', 'Oranžová', 'Tyrkysová
 export const DRUHY = ['seznam', 'upozorneni'];
 // Typ mění jen to, jak se seznam řadí a co nabízí; položky mají ve všech stejný tvar.
 export const TYPY_SEZNAMU = { nakup: 'Nákup', ukoly: 'Úkoly', baleni: 'Balení' };
+// Kde v obchodě člověk je: regál, nebo jedno z těchto míst.
+export const MISTA = ['U vchodu', 'U pokladny', 'Mimo obchod'];
+export const MISTO_PLATI = 30 * 60_000;
+export const DOTAZ_PLATI = 10 * 60_000;
 // Připomenutí předem a opakované připomínání do odškrtnutí, v minutách.
 export const PREDEM = { 10: '10 minut', 60: '1 hodina', 1440: '1 den', 10080: '1 týden' };
 export const ZNOVU = { 0: 'Jen jednou', 10: 'Každých 10 minut', 30: 'Každých 30 minut', 60: 'Každou hodinu', 180: 'Každé 3 hodiny' };
@@ -249,6 +253,30 @@ function najdi(s, key) {
   return p;
 }
 
+// Telefon, který změnu udělal: na serveru z `od`, v telefonu před odesláním z `zarizeni`.
+function telefonZe(op) {
+  const id = op.od?.id ?? op.zarizeni;
+  return typeof id === 'string' && /^[a-z0-9]{8,40}$/.test(id) ? id : null;
+}
+
+// Naposledy známé místo telefonu. Změna mohla čekat na připojení, proto s ní chodí její
+// stáří (`stari`, ms); podle něj ani pozdě doručená nepřepíše novější místo.
+function zapisMisto(s, op, misto, ted) {
+  const [id, jmeno] = [telefonZe(op), jmenoZe(op)];
+  if (!id || !jmeno) return;
+  const kdy = ted - (op.stari > 0 ? Math.min(op.stari, MISTO_PLATI) : 0);
+  const mista = (s.mista ?? []).filter((m) => m.kdy > ted - MISTO_PLATI);
+  if (mista.some((m) => m.id === id && m.kdy > kdy)) return;
+  s.mista = [...mista.filter((m) => m.id !== id), { id, jmeno, misto, kdy }].filter((m) => m.kdy > ted - MISTO_PLATI).slice(-LIMITY.telefonu);
+}
+
+// Dotaz „Kde jsi?“, na který telefon ještě neodpověděl; odpovědí je i odškrtnutá položka.
+export function cekajiciDotaz(s, zarizeni, ted) {
+  const { dotaz } = s;
+  if (!dotaz || dotaz.id === zarizeni || dotaz.kdy <= ted - DOTAZ_PLATI) return null;
+  return (s.mista ?? []).some((m) => m.id === zarizeni && m.kdy >= dotaz.kdy) ? null : dotaz;
+}
+
 const OPERACE_SEZNAM = {
   pridat(s, op) {
     const p = polozka(op.polozka);
@@ -262,9 +290,24 @@ const OPERACE_SEZNAM = {
     const p = najdi(s, op.key);
     Object.assign(p, polozka({ ...p, nazev: op.nazev, mnozstvi: op.mnozstvi, jednotka: op.jednotka, poznamka: op.poznamka ?? p.poznamka, kdo: op.kdo ?? p.kdo }));
   },
-  splnit(s, op) {
+  splnit(s, op, ted) {
     const splneno = logicka(op.splneno);
-    Object.assign(najdi(s, op.key), { splneno, splnil: splneno ? jmenoZe(op) : '' });
+    const p = Object.assign(najdi(s, op.key), { splneno, splnil: splneno ? jmenoZe(op) : '' });
+    // Kdo položku odškrtl, stojí nejspíš u jejího regálu.
+    const regal = splneno && (s.typ ?? 'nakup') === 'nakup' && zaradPolozku(p.nazev, s.vazby);
+    if (regal && regal !== OSTATNI) zapisMisto(s, op, regal, ted);
+  },
+  misto(s, op, ted) {
+    if (!MISTA.includes(op.misto) && (op.misto === OSTATNI || !PORADI.includes(op.misto))) throw new Chyba('Neplatné místo.');
+    if (!telefonZe(op)) throw new Chyba('Neplatné označení telefonu.');
+    zapisMisto(s, op, op.misto, ted);
+  },
+  // Dotaz „Kde jsi?“ ostatním. Opakované klepnutí nebo odeslání není nový dotaz.
+  kde(s, op, ted) {
+    const id = telefonZe(op);
+    if (!id) throw new Chyba('Neplatné označení telefonu.');
+    if (s.dotaz?.id === id && s.dotaz.kdy > ted - 15_000) return;
+    s.dotaz = { id, jmeno: text(op.od?.jmeno, LIMITY.jmeno, 'Název telefonu'), kdy: ted };
   },
   smazat(s, op) { s.polozky = s.polozky.filter((x) => x.key !== op.key); },
   // Smaže jen škrtnuté položky, které telefon viděl. Co mezitím škrtl nebo vrátil

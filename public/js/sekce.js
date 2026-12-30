@@ -52,6 +52,7 @@ export function sekceProPolozku(nazev, typ = 'nakup') {
 export const klicNazvu = (nazev) => holy(String(nazev ?? '')).trim();
 // Regál z doby, kdy byl seznam jiného typu, se nepoužije.
 export const rucniRegal = (nazev, vazby = [], typ = 'nakup') => vazby.find(([k, s]) => k === klicNazvu(nazev) && oddily(typ).includes(s))?.[1] ?? null;
+export const zaradPolozku = (nazev, vazby, typ = 'nakup') => rucniRegal(nazev, vazby, typ) ?? sekceProPolozku(nazev, typ);
 // Regály, které v uloženém pořadí chybějí, jdou na konec.
 export const uplnePoradi = (poradi = []) => [...new Set([...poradi.filter((s) => PORADI.includes(s)), ...PORADI])];
 
@@ -59,7 +60,7 @@ export const uplnePoradi = (poradi = []) => [...new Set([...poradi.filter((s) =>
 // Úkoly zůstávají v pořadí, ve kterém přibyly, a hotové jdou dolů.
 export function doSkupin(polozky, { typ = 'nakup', poradi, vazby } = {}) {
   const mapa = new Map((typ === 'ukoly' ? ['Zbývá', 'Hotovo'] : typ === 'nakup' ? uplnePoradi(poradi) : oddily(typ)).map((s) => [s, []]));
-  const kam = (p) => (typ === 'ukoly' ? (p.splneno ? 'Hotovo' : 'Zbývá') : rucniRegal(p.nazev, vazby, typ) ?? sekceProPolozku(p.nazev, typ));
+  const kam = (p) => (typ === 'ukoly' ? (p.splneno ? 'Hotovo' : 'Zbývá') : zaradPolozku(p.nazev, vazby, typ));
   for (const p of polozky) mapa.get(kam(p)).push(p);
   return [...mapa].filter(([, p]) => p.length).map(([sekce, p]) => ({ sekce, polozky: p }));
 }

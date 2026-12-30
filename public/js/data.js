@@ -180,6 +180,7 @@ export async function zmen(typ, id, op) {
   if (!z) return;
   if (typ === 'skupina' && z.prevest) throw neprevedena();
   if (['splnit', 'splnitVse', 'vyridit'].includes(op.op)) op = { ...op, jmeno: stav.nastaveni.jmeno };
+  if (z.sdilenyKod && ['splnit', 'misto'].includes(op.op)) op = { ...op, jmeno: stav.nastaveni.jmeno, zarizeni: stav.nastaveni.zarizeni };
   const vysledek = proved(typ, zobrazeny(typ, z), op, Date.now());
   if (!z.sdilenyKod) {
     Object.assign(z, vysledek);
@@ -188,7 +189,7 @@ export async function zmen(typ, id, op) {
     if (typ === 'upozorneni') synchronizuj();
     return;
   }
-  stav.cekajici.push({ uid: noveId(), kod: z.sdilenyKod, typ, id, op });
+  stav.cekajici.push({ uid: noveId(), kod: z.sdilenyKod, typ, id, op, vznik: Date.now() });
   uloz();
   odesliZmeny(z.sdilenyKod).catch(() => {}); // zůstala ve frontě
 }
@@ -201,11 +202,11 @@ const odesliZmeny = (kod) => poRade(kod, () => zamek(`seznamy-zmeny-${kod}`, asy
   for (;;) {
     const zmena = stav.cekajici.find((x) => x.kod === kod);
     if (!zmena) return;
-    const { uid, typ, id, op } = zmena;
+    const { uid, typ, id, op, vznik } = zmena;
     const { zarizeni, jmeno } = stav.nastaveni;
     let odmitnuto = null;
     try {
-      prijmi(typ, id, kod, await volej('POST', `sdilene/${kod}`, { ...op, od: { id: zarizeni, jmeno } }));
+      prijmi(typ, id, kod, await volej('POST', `sdilene/${kod}`, { ...op, od: { id: zarizeni, jmeno }, stari: Math.max(0, Date.now() - (vznik ?? Date.now())) }));
     } catch (e) {
       const ve = stav.cekajici.find((x) => x.uid === uid);
       // Chyba serveru, která se drží jediné změny, nesmí frontu zastavit navždy.
@@ -222,6 +223,19 @@ const odesliZmeny = (kod) => poRade(kod, () => zamek(`seznamy-zmeny-${kod}`, asy
     if (odmitnuto) ohlasOdmitnuti(op, odmitnuto);
   }
 }));
+
+// Dotaz „Kde jsi?“ má smysl jen hned, proto bez připojení nečeká a skončí chybou. Vrátí počet
+// telefonů, kam přišla notifikace, nebo undefined, když týž dotaz odešel před chvílí.
+export function zeptejSe(id) {
+  const kod = najdi('seznam', id).sdilenyKod;
+  return poRade(kod, async () => {
+    const { zarizeni, jmeno } = stav.nastaveni;
+    const odpoved = await volej('POST', `sdilene/${kod}`, { op: 'kde', od: { id: zarizeni, jmeno } });
+    prijmi('seznam', id, kod, odpoved);
+    uloz();
+    return odpoved.doruceno;
+  });
+}
 
 // Odškrtnutí nebo smazání něčeho, co mezitím smazal někdo jiný, nikomu nechybí.
 function ohlasOdmitnuti(op, e) {

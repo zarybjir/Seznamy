@@ -1291,8 +1291,89 @@ async function typySeznamu() {
   await o.web.zavri();
 }
 
+// Kde v obchodě je druhý telefon.
+async function kdeJsi() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  const kde = (p) => p.locator('#kde .kde > div p').allTextContents();
+  const jmeno = async (p, n) => { await p.click('#b-nastaveni'); await p.fill('dialog [name=jmeno]', n); await p.click('dialog [type=submit]'); };
+  await jmeno(a.p, 'iPhone'); await jmeno(b.p, 'Pixel');
+  await novaSkupina(a.p, 'Domácnost'); await novySeznam(a.p, 'Nákup');
+  for (const n of ['Mléko', 'Rohlíky', 'Dýmka']) await pridej(a.p, n);
+  assert.equal(await a.p.isVisible('#kde'), false, 'nesdílený seznam nikoho neukazuje');
+
+  await krok('poslední regál druhého telefonu se ukáže podle odškrtnuté položky', async () => {
+    const kod = await sdilejSkupinu(a.p); await zavri(a.p);
+    await zapniNotifikace(a.p);
+    await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(async () => (await nazvy(b.p)).length, 3);
+    await cekejNa(() => kde(b.p), ['iPhone: místo v obchodě není známé']);
+    await zapniNotifikace(b.p);
+    await cekejNa(() => kde(a.p), ['Pixel: místo v obchodě není známé']);
+    await radek(b.p, 'Mléko').locator('label').click();
+    await cekejNa(() => kde(a.p), ['Pixel: Mléčné a chlazené právě teď']);
+    assert.deepEqual(await kde(b.p), ['iPhone: místo v obchodě není známé'], 'vlastní místo se neukazuje');
+    await radek(b.p, 'Dýmka').locator('label').click();
+    await cekejNa(async () => (await skrtnute(a.p)).length, 2);
+    assert.deepEqual(await kde(a.p), ['Pixel: Mléčné a chlazené právě teď']);
+    await a.p.clock.setFixedTime(Date.now() + 3 * 60e3 + 5000); await probud(a.p);
+    await cekejNa(() => kde(a.p), ['Pixel: Mléčné a chlazené před 3 min']);
+    await snimek(a.p, '50-kde');
+    await a.p.clock.setFixedTime(Date.now() + 31 * 60e3); await probud(a.p);
+    await cekejNa(() => kde(a.p), ['Pixel: místo v obchodě není známé']);
+    await a.p.clock.setFixedTime(Date.now()); await a.p.clock.resume(); await probud(a.p);
+  });
+
+  await krok('dotaz Kde jsi: notifikace otevře výběr místa a odpověď se hned ukáže', async () => {
+    o.zpravy.length = 0;
+    await a.p.getByRole('button', { name: 'Kde jsi?' }).click();
+    await cekejNa(() => a.p.textContent('#hlaska'), 'Dotaz odeslán.');
+    assert.deepEqual(o.zpravy.map((z) => [z.kam, z.titul, z.text]), [['B', 'Kde jsi?', 'Ptá se iPhone (Nákup)']]);
+    assert.match((await kde(a.p)).at(-1), /čeká se na odpověď/);
+    // V otevřeném seznamu je dotaz vidět i bez notifikace.
+    await cekejNa(() => b.p.textContent('#kde .banner p'), 'Kde jsi? Ptá se iPhone.');
+    await snimek(b.p, '51-dotaz');
+    await b.p.click('[data-zalozka=upozorneni]');
+    await klepniNaNotifikaci(b.p, o.zpravy[0].url);
+    await cekejNa(() => b.p.locator('dialog .mista button').count(), 12);
+    await snimek(b.p, '52-vyber');
+    await b.p.setViewportSize({ width: 320, height: 640 });
+    assert.ok(await b.p.evaluate(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth && [...d.querySelectorAll('.mista button')].every((x) => x.scrollWidth <= x.clientWidth); }), 'místa se vejdou');
+    await b.p.setViewportSize({ width: 390, height: 844 });
+    o.zpravy.length = 0;
+    await tlacitko(b.p, 'U pokladny').click();
+    await cekejNa(() => kde(a.p), ['Pixel: U pokladny právě teď']);
+    await cekejNa(async () => o.zpravy.map((z) => [z.kam, z.titul]), [['A', 'Pixel: U pokladny']]);
+    assert.equal(await b.p.locator('#kde .banner').count(), 0, 'zodpovězený dotaz zmizí');
+    await a.p.setViewportSize({ width: 320, height: 640 });
+    assert.ok(await a.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await a.p.setViewportSize({ width: 390, height: 844 });
+  });
+
+  await krok('dotaz bez signálu se neodešle později, odpověď ano', async () => {
+    await a.ctx.setOffline(true);
+    await a.p.getByRole('button', { name: 'Kde jsi?' }).click();
+    await cekejNa(() => a.p.textContent('#hlaska'), 'Není připojení k serveru.');
+    assert.deepEqual(await a.p.evaluate(() => JSON.parse(localStorage.seznamy_cekajici)), []);
+    await a.ctx.setOffline(false);
+    o.posunHodin = 20_000;
+    await b.p.getByRole('button', { name: 'Kde jsi?' }).click();
+    await a.p.locator('#kde .banner button').click({ timeout: 20_000 });
+    await a.ctx.setOffline(true);
+    await tlacitko(a.p, 'Pečivo').click();
+    await a.ctx.setOffline(false);
+    await cekejNa(() => kde(b.p), ['iPhone: Pečivo právě teď']);
+    // U ostatních typů seznamů místo nedává smysl.
+    await a.p.click('#b-moznosti');
+    await a.p.locator('dialog .typy label').filter({ hasText: 'Balení' }).click();
+    await a.p.click('dialog [type=submit]');
+    await cekejNa(() => a.p.isVisible('#kde'), false);
+  });
+  await o.web.zavri();
+}
+
 // CAST=název spustí jedinou část.
-const casti = [typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
+const casti = [kdeJsi, typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
 const vysledky = await Promise.allSettled(casti.filter((f) => !process.env.CAST || f.name === process.env.CAST).map((f) => f()));
 await prohlizec.close();
 await rm(koren, { recursive: true });

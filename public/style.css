@@ -164,6 +164,14 @@ summary::before { content: ''; width: .5rem; height: .5rem; margin: 0 .75rem 0 .
 .prepinac input:checked { background: var(--barva); }
 .prepinac input:checked::before { transform: translateX(1.125rem); }
 
+#kde { padding-top: .5rem; }
+.kde { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.kde > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.kde p { font-size: .9375rem; }
+.kde small { color: var(--tlumeny); }
+.kde button { flex: none; }
+.mista { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.mista button { padding-inline: .5rem; overflow-wrap: anywhere; }
 .banner { background: var(--pozor); color: var(--pozor-text); border-radius: .75rem; padding: .875rem 1rem; margin-bottom: .875rem; display: grid; gap: .75rem; }
 .banner div { display: flex; flex-wrap: wrap; gap: .5rem; }
 .banner button { background: none; border-color: currentColor; color: inherit; }

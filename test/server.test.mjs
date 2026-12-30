@@ -713,6 +713,68 @@ function sada(nazev, pripravUloziste) {
       assert.deepEqual([o.data.typ, o.data.polozky.length], ['ukoly', 3]);
     });
 
+    test('místo v obchodě: podle odškrtnuté položky, pozdě doručená změna nepřepíše novější', async () => {
+      const veci = ['Mléko', 'Rohlíky', 'Cosi'].map((nazev, i) => ({ ...polozka(i + 1), nazev }));
+      const { kod } = await novySeznam(veci);
+      const [a, b] = [{ id: ID(1), jmeno: 'iPhone' }, { id: ID(2), jmeno: 'Pixel' }];
+      const op = (o) => volej('POST', `sdilene/${kod}`, o);
+      const mista = (o) => o.data.mista.map((m) => [m.jmeno, m.misto, ted - m.kdy]);
+      const skrtni = (n, od, dalsi = {}) => op({ op: 'splnit', key: `polozka${n}`, splneno: true, od, ...dalsi });
+      assert.deepEqual(mista(await skrtni(1, a)), [['iPhone', 'Mléčné a chlazené', 0]]);
+      ted += 5 * MIN;
+      assert.deepEqual(mista(await skrtni(2, b)), [['iPhone', 'Mléčné a chlazené', 5 * MIN], ['Pixel', 'Pečivo', 0]]);
+      // Vrácení, neznámý regál ani změna čekající bez signálu z doby předtím místo nemění.
+      await op({ op: 'splnit', key: 'polozka2', splneno: false, od: a });
+      await skrtni(3, a);
+      assert.deepEqual(mista(await skrtni(2, a, { stari: 8 * MIN }))[0], ['iPhone', 'Mléčné a chlazené', 5 * MIN]);
+      assert.deepEqual(mista(await skrtni(2, a, { stari: 2 * MIN }))[1], ['iPhone', 'Pečivo', 2 * MIN]);
+      // Ručně zvolený regál má přednost.
+      await op({ op: 'regal', nazev: 'Cosi', sekce: 'Nápoje' });
+      assert.deepEqual(mista(await skrtni(3, a))[1], ['iPhone', 'Nápoje', 0]);
+      // Staré místo zmizí, dávno čekající změna žádné nezapíše.
+      ted += 31 * MIN;
+      assert.deepEqual(mista(await skrtni(1, a, { stari: 40 * MIN })), []);
+      for (const stari of ['x', -5, null, 1e400]) assert.equal((await skrtni(1, a, { stari })).status, 200);
+      assert.equal((await skrtni(1, { id: '../x', jmeno: 'x' })).status, 200);
+      assert.equal((await volej('GET', `sdilene/${kod}`)).data.mista.length, 1);
+      await op({ op: 'typ', typ: 'ukoly' });
+      assert.equal((await skrtni(1, b)).data.mista.length, 1, 'jen u nákupu');
+    });
+
+    test('dotaz Kde jsi: přijde ostatním, odpověď jen tomu, kdo se ptal', async () => {
+      const { kod: g } = await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'G' } });
+      const kod = 'DDDD00000002';
+      await volej('POST', 'sdilene', { typ: 'seznam', kod, skupina: g, data: { nazev: 'Nákup', polozky: [{ ...polozka(1), nazev: 'Mléko' }] } });
+      const op = (o) => volej('POST', `sdilene/${kod}`, o);
+      const [a, b] = [{ id: ID(1), jmeno: 'iPhone' }, { id: ID(2), jmeno: 'Pixel' }];
+      const prislo = () => zpravy.splice(0).map((z) => [z.kam, z.titul, z.text, z.url]);
+      await prihlas(1, g);
+      assert.equal((await op({ op: 'kde', od: a })).doruceno, 0, 'nikdo jiný notifikace nemá');
+      await prihlas(2, g); await prihlas(3, g);
+      ted += MIN; prislo();
+      const o = await op({ op: 'kde', od: a });
+      assert.deepEqual([o.doruceno, o.data.dotaz], [2, { ...a, kdy: ted }]);
+      assert.deepEqual(prislo().sort(), [2, 3].map((n) => [String(n), 'Kde jsi?', 'Ptá se iPhone (Nákup)', `/#kde=${kod}`]));
+      // Dvojí klepnutí nebo opakované odeslání dalšího neobtěžuje.
+      ted += 5000;
+      assert.equal((await op({ op: 'kde', od: a })).doruceno, undefined);
+      assert.deepEqual(prislo(), []);
+      ted += MIN;
+      const odp = await op({ op: 'misto', misto: 'U pokladny', od: b });
+      assert.deepEqual(odp.data.mista, [{ ...b, misto: 'U pokladny', kdy: ted }]);
+      assert.deepEqual(prislo(), [['1', 'Pixel: U pokladny', 'Nákup', `/#kod=${kod}`]]);
+      await op({ op: 'misto', misto: 'Pečivo', od: b });
+      assert.deepEqual(prislo(), [], 'odpověď se oznámí jednou');
+      ted += 11 * MIN;
+      await op({ op: 'misto', misto: 'Pečivo', od: { id: ID(3), jmeno: 'C' } });
+      assert.deepEqual(prislo(), [], 'starý dotaz už nikdo nečeká');
+      for (const x of [{ op: 'misto', misto: 'Ostatní', od: a }, { op: 'misto', misto: '<b>', od: a }, { op: 'misto', od: a }, { op: 'misto', misto: 'Pečivo' }, { op: 'kde' }, { op: 'kde', od: { id: ID(1) } }, { op: 'kde', od: { id: ID(1), jmeno: 'x'.repeat(41) } }]) assert.equal((await op(x)).status, 400, JSON.stringify(x));
+      // Výpadek push služby dotaz ani odpověď neshodí.
+      stavPush = () => 503;
+      assert.equal((await op({ op: 'kde', od: a })).doruceno, 0);
+      assert.equal((await op({ op: 'misto', misto: 'Pečivo', od: b })).status, 200);
+    });
+
     test('změny skupiny se ohlašují otevřeným aplikacím', async () => {
       const [g, h] = [await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'G' } }), await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'H' } })].map((x) => x.kod);
       const od = { id: ID(1), jmeno: 'A' };

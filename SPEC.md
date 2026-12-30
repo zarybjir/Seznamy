@@ -36,7 +36,8 @@ Tvary:
 ```
 Skupina   { id, nazev, druh: seznam|upozorneni, barva (0–7), sdilenyKod|null, telefony, aktivni, zmeneno }
 Seznam    { id, skupina, typ: nakup|ukoly|baleni, nazev, sdilenyKod|null, polozky: [Polozka], zmeneno,
-            obchody: [{ id, nazev, poradi: [regál] }], vazby: [[název bez háčků, regál]], obchod (jen v telefonu) }
+            obchody: [{ id, nazev, poradi: [regál] }], vazby: [[název bez háčků, regál]], obchod (jen v telefonu),
+            mista: [{ id telefonu, jmeno, misto, kdy }], dotaz: { id telefonu, jmeno, kdy } }
 Polozka   { key, nazev, mnozstvi|null, jednotka, poznamka, splneno, kdo, splnil }
 Upozorneni{ id, skupina, nazev, kdy (ms), opakovani: none|denne|tydne|mesicne|zápis typu 3d, 2t:14, 6m, 1r,
             zacatek (ms), pasmo (např. Europe/Prague), odeslano (ms)|null,
@@ -86,6 +87,10 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Sdílený seznam jde měnit i bez připojení. Změny jsou hned vidět a odejdou samy.
 - Ve sdílené skupině jde u položky a události určit, kdo ji vyřídí. U odškrtnuté je vidět, kdo ji odškrtl.
 - Změna od druhého telefonu se v otevřené appce ukáže hned.
+- Ve sdíleném nákupním seznamu je vidět, u kterého regálu druhý telefon naposledy něco odškrtl
+  a před jakou dobou. Místo starší než půl hodiny se neukazuje.
+- Tlačítko „Kde jsi?“ pošle ostatním notifikaci. Klepnutí na ni nabídne regály, vchod, pokladnu
+  a „Mimo obchod“; odpověď se ukáže v seznamu a tomu, kdo se ptal, přijde i notifikací.
 - Přidává se jedním polem, množství se přečte z textu („2 l mléko“).
 - Pod polem jsou návrhy: bez textu položky, které se v seznamu opakují a teď na něm nejsou,
   při psaní i běžné zboží. Návrh přidá přesně to, co je na něm napsané.
@@ -234,6 +239,10 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - 2026-12-28: Zálohování do souboru se zatím nedělá. Důvod: ze seznamu návrhů nebylo vybrané.
 - 2026-12-28: Typy seznamů mají stejný tvar dat a liší se jen řazením a nabídkou. Důvod: typ
   jde kdykoli změnit bez ztráty položek a sdílení i práce bez signálu platí pro všechny stejně.
+- 2026-12-30: Místo v obchodě se bere z odškrtnutých položek a odpovědí, ne z polohy telefonu.
+  Důvod: poloha uvnitř budovy se plete o desítky metrů a web ji má jen při otevřené appce.
+- 2026-12-30: Dotaz „Kde jsi?“ bez připojení skončí chybou a nečeká ve frontě. Důvod: pozdě
+  doručený dotaz by jen mátl. Odpověď čeká a nese své stáří.
 - 2026-12-28: Úkol v seznamu nemá termín. Důvod: na věci s časem a upozorněním jsou Události.
 
 ## Později
