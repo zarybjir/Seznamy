@@ -109,6 +109,7 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
   škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
+- Když po vyprázdnění na seznamu nic nezbude, nabídne se smazání celého seznamu, nebo jeho ponechání.
 - Splněné události jsou skryté; přepínač **Zobrazit splněné** je ukáže.
 - Skupinu jde označit jako sdílenou → vznikne kód a odkaz k poslání.
 - Otevření odkazu na druhém telefonu ho ke skupině připojí.
@@ -248,6 +249,8 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   doručený dotaz by jen mátl. Odpověď čeká a nese své stáří.
 - 2027-01-02: Kopie seznamu se ukládá na server a odkaz nese jen kód. Důvod: celý seznam
   v odkazu by měl i tisíce znaků a některé appky ho zkrátí. Jména telefonů v kopii nejsou.
+- 2027-01-02: Smazání vyprázdněného seznamu se nabízí přímo v něm, ne oknem. Důvod: u seznamu
+  na každý týden by okno po každém nákupu překáželo.
 - 2027-01-02: Kopie se přidává do nesdílené skupiny a opakované otevření odkazu ji nezdvojí.
 - 2026-12-28: Úkol v seznamu nemá termín. Důvod: na věci s časem a upozorněním jsou Události.
 

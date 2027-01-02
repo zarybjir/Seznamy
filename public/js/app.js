@@ -192,7 +192,9 @@ function kresliSeznamy() {
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
     h('button', { type: 'button', 'data-f': `b${p.key}`, onclick: () => dialogPolozka(s.id, p) },
       h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p)), popis(p) && h('small', {}, popis(p))))))));
-  $('polozky-prazdno').textContent = v.polozky.length ? '' : TYPY[typ].prazdny;
+  const nabidnout = !v.polozky.length && s.vyprazdneno === true;
+  $('polozky-prazdno').textContent = v.polozky.length ? '' : nabidnout ? 'Seznam je vyprázdněný. Lze ho smazat, nebo ponechat na příště.' : TYPY[typ].prazdny;
+  $('nabidka-smazani').hidden = !nabidnout;
   $('b-vyprazdnit').textContent = `${TYPY[typ].uklid} (${splnenych})`;
   $('b-vyprazdnit').hidden = !splnenych;
 }
@@ -401,6 +403,7 @@ function vyprazdni() {
   const { id } = aktivni();
   const v = D.zobrazeny('seznam', aktivni());
   const polozky = v.polozky.filter((p) => p.splneno);
+  const vse = polozky.length === v.polozky.length;
   if (typSeznamu(v) === 'baleni') {
     const klice = polozky.map((p) => p.key);
     zmen('seznam', id, { op: 'splnitVse', klice, splneno: false });
@@ -410,6 +413,7 @@ function vyprazdni() {
   // Co přidal někdo jiný, se do nabídky dostane po nákupu.
   for (const p of polozky) if (!stav.historie.some((x) => x.seznam === id && stejne(x.nazev, p.nazev))) D.zapamatuj(id, p);
   zmen('seznam', id, { op: 'vyprazdnit', klice: polozky.map((p) => p.key) });
+  if (vse) D.oznacVyprazdneny(id, true);
   hlaska(`Smazáno položek: ${polozky.length}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'vratit', polozky }) });
 }
 
@@ -525,7 +529,10 @@ function potvrdSmazani(typ, z) {
   const g = D.skupinaZaznamu(z);
   potvrd(typ === 'seznam' ? 'Smazat seznam' : 'Smazat událost',
     D.jeSdilena(g) ? `„${z.nazev}“ zmizí všem, kdo mají skupinu „${nazevSkupiny(g)}“.` : `„${z.nazev}“ nepůjde obnovit.`,
-    'Smazat', () => { try { D.odeber(typ, z.id); } catch (e) { nahlas(e); } });
+    'Smazat', () => {
+      // Hláška zároveň nahradí „Vrátit“ z předchozí změny, které by už nemělo co vrátit.
+      try { D.odeber(typ, z.id); hlaska(`Smazáno: ${z.nazev}`); } catch (e) { nahlas(e); }
+    });
 }
 
 function dialogMoznosti() {
@@ -939,6 +946,8 @@ $('f-pridat').addEventListener('submit', (e) => {
 });
 $('f-pridat').addEventListener('input', () => { kresliNavrhy(); $('navrhy').scrollLeft = 0; });
 $('b-vyprazdnit').onclick = vyprazdni;
+$('b-smazat-prazdny').onclick = () => potvrdSmazani('seznam', D.zobrazeny('seznam', aktivni()));
+$('b-ponechat').onclick = () => D.oznacVyprazdneny(aktivni().id, false);
 $('b-pripojit').onclick = dialogPripojit;
 $('b-prvni-kod').onclick = dialogPripojit;
 $('b-prvni').onclick = () => (aktivniSkupina() ? dialogNovySeznam() : dialogNovaSkupina());

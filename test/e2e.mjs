@@ -1377,6 +1377,59 @@ async function kdeJsi() {
   await o.web.zavri();
 }
 
+// Vyprázdněný seznam nabídne své smazání.
+async function smazaniPrazdneho() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  const nabidka = (p) => p.isVisible('#nabidka-smazani');
+  const skrtni = (p, n) => radek(p, n).locator('label').click();
+  await novaSkupina(a.p, 'Domácnost'); await novySeznam(a.p, 'Nákup');
+
+  await krok('smazání se nabídne jen po vyprázdnění celého seznamu', async () => {
+    assert.equal(await nabidka(a.p), false, 'nový prázdný seznam nic nenabízí');
+    await pridej(a.p, 'Mléko'); await pridej(a.p, 'Sůl');
+    await skrtni(a.p, 'Mléko'); await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => nazvy(a.p), ['Sůl']);
+    assert.equal(await nabidka(a.p), false, 'něco na seznamu zbylo');
+    await skrtni(a.p, 'Sůl'); await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => nabidka(a.p), true);
+    await snimek(a.p, '70-vyprazdneny');
+    await a.p.click('#hlaska button');
+    await cekejNa(async () => [await nazvy(a.p), await nabidka(a.p)], [['Sůl'], false], 'Vrátit nabídku schová');
+    await a.p.click('#b-vyprazdnit');
+    await a.p.reload();
+    await cekejNa(() => nabidka(a.p), true, 'nabídka přežije zavření aplikace');
+    await a.p.click('#b-ponechat');
+    await cekejNa(() => nabidka(a.p), false);
+    await a.p.reload();
+    assert.equal(await nabidka(a.p), false);
+    assert.deepEqual(await ouska(a.p), ['Nákup']);
+    await pridej(a.p, 'Káva'); await skrtni(a.p, 'Káva'); await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => nabidka(a.p), true, 'po dalším nákupu znovu');
+    await pridej(a.p, 'Čaj');
+    await cekejNa(() => nabidka(a.p), false);
+  });
+
+  await krok('smazání sdíleného seznamu se potvrzuje a zmizí všem', async () => {
+    const kod = await sdilejSkupinu(a.p); await zavri(a.p);
+    await b.p.goto('about:blank'); await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => nazvy(b.p), ['Čaj']);
+    await skrtni(a.p, 'Čaj'); await a.p.click('#b-vyprazdnit');
+    await cekejNa(async () => (await nazvy(b.p)).length, 0);
+    assert.equal(await nabidka(b.p), false, 'nabízí se jen tomu, kdo vyprázdnil');
+    await a.p.click('#b-smazat-prazdny');
+    assert.match(await a.p.textContent('dialog'), /zmizí všem, kdo mají skupinu „Domácnost“/);
+    await zavri(a.p);
+    assert.deepEqual(await ouska(a.p), ['Nákup'], 'zavřením potvrzení se nic nesmaže');
+    await a.p.click('#b-smazat-prazdny');
+    await tlacitko(a.p, 'Smazat').click();
+    await cekejNa(() => a.p.textContent('#hlaska'), 'Smazáno: Nákup');
+    for (const t of [a, b]) await cekejNa(async () => [await t.p.isVisible('#ouska'), await t.p.isVisible('#seznam-list'), await t.p.isVisible('#seznam-uvod')], [false, false, true]);
+    await cekejNa(async () => o.naServeru('seznam').length, 0);
+  });
+  await o.web.zavri();
+}
+
 // Kopie seznamu odkazem pro někoho, s kým se nesdílí.
 async function kopieOdkazem() {
   const o = await prostredi();
@@ -1455,7 +1508,7 @@ async function kopieOdkazem() {
 }
 
 // CAST=název spustí jedinou část.
-const casti = [kopieOdkazem, kdeJsi, typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
+const casti = [smazaniPrazdneho, kopieOdkazem, kdeJsi, typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
 const vysledky = await Promise.allSettled(casti.filter((f) => !process.env.CAST || f.name === process.env.CAST).map((f) => f()));
 await prohlizec.close();
 await rm(koren, { recursive: true });

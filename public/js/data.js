@@ -179,6 +179,7 @@ export async function zmen(typ, id, op) {
   const z = najdi(typ, id);
   if (!z) return;
   if (typ === 'skupina' && z.prevest) throw neprevedena();
+  if (['pridat', 'vratit'].includes(op.op)) delete z.vyprazdneno;
   if (['splnit', 'splnitVse', 'vyridit'].includes(op.op)) op = { ...op, jmeno: stav.nastaveni.jmeno };
   if (z.sdilenyKod && ['splnit', 'misto'].includes(op.op)) op = { ...op, jmeno: stav.nastaveni.jmeno, zarizeni: stav.nastaveni.zarizeni };
   const vysledek = proved(typ, zobrazeny(typ, z), op, Date.now());
@@ -319,6 +320,14 @@ export function vyberSeznam(id) {
 export function vyberObchod(id, obchod) {
   const s = najdi('seznam', id);
   if (s) { s.obchod = obchod; uloz(); }
+}
+
+// Právě vyprázdněný seznam nabízí smazání, dokud se nabídka neodmítne nebo něco nepřibude.
+export function oznacVyprazdneny(id, ano) {
+  const s = najdi('seznam', id);
+  if (!s) return;
+  if (ano) s.vyprazdneno = true; else delete s.vyprazdneno;
+  uloz();
 }
 
 function overMisto(skupina, pridat = 1) {
