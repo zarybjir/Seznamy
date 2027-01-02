@@ -27,6 +27,7 @@ Omezení, se kterými se počítá:
 | nesdílené skupiny a jejich obsah | localStorage telefonu | klíče `seznamy_*` |
 | sdílené skupiny, jejich seznamy a upozornění | Durable Object, tabulka `sdilene` | klíčem je kód; každý záznam má vlastní, uživatel vidí jen kód skupiny |
 | kopie nesdílených upozornění | Durable Object, tabulka `sdilene` | jen při zapnutých notifikacích, pod vlastním kódem, který zná jen daný telefon; po splnění se maže |
+| kopie seznamu poslaná odkazem | Durable Object, tabulka `sdilene` | klíč `kopie_` a kód z odkazu; nemění se a po 30 dnech ji smaže tik |
 | rejstřík termínů | Durable Object, tabulka `terminy` | klíčem je čas a kód; tik díky němu nečte všechny záznamy |
 | registrace telefonů pro push | Durable Object, tabulka `push` | klíčem je kód skupiny |
 | VAPID klíče | Durable Object, tabulka `vapid` | server si je vytvoří sám; nikdy v repozitáři |
@@ -117,6 +118,8 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   1. přijde sdílená skupina nebo v ní někdo založí seznam či událost (odesílá se hned, bez plánovače),
   2. nastal čas upozornění (odesílá `/api/tik`),
   3. někdo jiný přidal položku do sdíleného seznamu (odesílá se hned, položky od téhož telefonu z 10 minut se skládají do jedné zprávy).
+- Seznam jde poslat odkazem i jako kopii. Kdo odkaz otevře, má ve webové appce vlastní seznam,
+  který není sdílený: pozdější změny se nepřenášejí ani jedním směrem.
 - Instalovatelná na plochu, funguje offline. Sdílená data ukazuje v posledním načteném stavu.
 
 ## Mimo rozsah
@@ -243,6 +246,9 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
   Důvod: poloha uvnitř budovy se plete o desítky metrů a web ji má jen při otevřené appce.
 - 2026-12-30: Dotaz „Kde jsi?“ bez připojení skončí chybou a nečeká ve frontě. Důvod: pozdě
   doručený dotaz by jen mátl. Odpověď čeká a nese své stáří.
+- 2027-01-02: Kopie seznamu se ukládá na server a odkaz nese jen kód. Důvod: celý seznam
+  v odkazu by měl i tisíce znaků a některé appky ho zkrátí. Jména telefonů v kopii nejsou.
+- 2027-01-02: Kopie se přidává do nesdílené skupiny a opakované otevření odkazu ji nezdvojí.
 - 2026-12-28: Úkol v seznamu nemá termín. Důvod: na věci s časem a upozorněním jsou Události.
 
 ## Později

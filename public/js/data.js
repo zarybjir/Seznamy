@@ -336,6 +336,35 @@ export function pridejSeznam(nazev, skupina, typ) {
   synchronizuj();
 }
 
+// Uloží na server kopii seznamu v současném stavu a vrátí její kód. Se seznamem dál nesouvisí.
+export async function vytvorKopii(id) {
+  const { nazev, typ, polozky, obchody, vazby } = zobrazeny('seznam', najdi('seznam', id));
+  return (await volej('POST', 'kopie', { nazev, typ, polozky, obchody, vazby })).kod;
+}
+
+// Seznam z odkazu na kopii. Přidá se do nesdílené skupiny, aby zůstal jen v tomto telefonu.
+// Opakované otevření odkazu druhý nevytvoří.
+export async function pridejKopii(kod) {
+  const uz = () => {
+    const s = stav.seznamy.find((x) => x.kopieZ === kod);
+    if (s) vyberSeznam(s.id);
+    return s && { nazev: zobrazeny('seznam', s).nazev, nove: false };
+  };
+  const je = uz();
+  if (je) return je;
+  const { data } = await volej('GET', `kopie/${kod}`);
+  const mezitim = uz();
+  if (mezitim) return mezitim;
+  const polozky = data.polozky.map((p) => ({ ...p, key: noveId() }));
+  const novy = overSeznam({ ...data, polozky }, Date.now());
+  const volne = skupinyDruhu('seznam').filter((g) => !jeSdilena(g) && clenove(g.id).length < LIMITY.clenu);
+  const skupina = (volne.find((g) => g.id === stav.nastaveni.skupina) ?? volne[0])?.id ?? pridejSkupinu('Osobní', 'seznam');
+  const s = { id: noveId(), skupina, sdilenyKod: null, kopieZ: kod, ...novy };
+  stav.seznamy.push(s);
+  vyberSeznam(s.id);
+  return { nazev: s.nazev, nove: true };
+}
+
 export function pridejUpozorneni(v, skupina) {
   if (skupina) overMisto(skupina);
   const data = overUpozorneni(v, Date.now());

@@ -848,6 +848,10 @@ async function soubehy() {
     await novySeznam(d.p, 'Sklep');
     await pridej(d.p, 'Víno');
     await zpomal(d.ctx, 300);
+    // Založení skupiny čeká, dokud neproběhne druhé klepnutí i přejmenování.
+    let pust;
+    const brana = new Promise((r) => { pust = r; });
+    await d.ctx.route('**/api/sdilene', async (r) => { await brana; await r.fallback(); });
     for (let i = 0; i < 2; i++) {
       await d.p.click('#b-skupina');
       await tlacitko(d.p, 'Sdílet skupinu').click();
@@ -857,6 +861,7 @@ async function soubehy() {
     await d.p.click('#b-skupina');
     await d.p.fill('dialog [name=nazev]', 'Chalupa');
     await d.p.click('dialog [type=submit]');
+    pust();
     await cekejNa(async () => o.naServeru('skupina').map((g) => [g.nazev, g.cleni.length]).filter(([n]) => /Dvakrát|Chalupa/.test(n)), [['Chalupa', 1]]);
     await probud(d.p); await d.p.waitForTimeout(800);
     assert.deepEqual([await skupiny(d.p), await ouska(d.p), await nazvy(d.p)], [['Chalupa'], ['Sklep'], ['Víno']]);
@@ -1372,8 +1377,85 @@ async function kdeJsi() {
   await o.web.zavri();
 }
 
+// Kopie seznamu odkazem pro někoho, s kým se nesdílí.
+async function kopieOdkazem() {
+  const o = await prostredi();
+  const [a, b] = [await o.telefon('A'), await o.telefon('B')];
+  await novaSkupina(a.p, 'Domácnost'); await novySeznam(a.p, 'Nákup');
+  await pridej(a.p, 'Mléko', '2', 'l'); await pridej(a.p, 'Dýmka');
+  await radek(a.p, 'Dýmka').locator('button').click();
+  await a.p.fill('dialog [name=poznamka]', 'malá'); await a.p.selectOption('dialog [name=regal]', 'Nápoje');
+  await a.p.click('dialog [type=submit]');
+  await sdilejSkupinu(a.p); await zavri(a.p);
+  const odkazNaKopii = async () => {
+    await a.p.click('#b-moznosti');
+    await tlacitko(a.p, 'Poslat kopii odkazem').click();
+    await snimek(a.p, '60-kopie');
+    await tlacitko(a.p, 'Vytvořit odkaz').click();
+    const odkaz = await a.p.textContent('dialog .odkaz');
+    await tlacitko(a.p, 'Kopírovat odkaz').click();
+    assert.equal(await a.p.evaluate(() => navigator.clipboard.readText()), odkaz);
+    await snimek(a.p, '61-odkaz');
+    await zavri(a.p);
+    return odkaz;
+  };
+  let odkaz;
+
+  await krok('odkaz na kopii otevře v jiném telefonu stejný, ale nesdílený seznam', async () => {
+    odkaz = await odkazNaKopii();
+    await b.p.goto('about:blank'); await b.p.goto(odkaz);
+    await cekejNa(() => nazvy(b.p), ['Mléko', 'Dýmka']);
+    assert.match(await b.p.textContent('#hlaska'), /Přidána kopie seznamu: Nákup/);
+    assert.deepEqual([await regaly(b.p), await skupiny(b.p), await radek(b.p, 'Dýmka').locator('small').allTextContents(), await radek(b.p, 'Mléko').locator('.mnozstvi').textContent()],
+      [['Mléčné a chlazené', 'Nápoje'], ['Osobní'], ['malá'], '2 l']);
+    await snimek(b.p, '62-prijata');
+    assert.equal(await b.p.locator('#skupiny small svg').count(), 0, 'skupina není sdílená');
+    assert.equal(new URL(b.p.url()).hash, '');
+  });
+
+  await krok('změny se nepřenesou ani jedním směrem', async () => {
+    await radek(b.p, 'Mléko').locator('label').click();
+    await pridej(b.p, 'Čokoláda');
+    await cekejNa(async () => (await nazvy(b.p)).length, 3);
+    await pridej(a.p, 'Sůl');
+    await cekejNa(async () => o.naServeru('seznam')[0].polozky.map((x) => [x.nazev, x.splneno]), [['Mléko', false], ['Dýmka', false], ['Sůl', false]]);
+    await probud(a.p); await probud(b.p);
+    await b.p.waitForTimeout(500);
+    assert.deepEqual([(await nazvy(a.p)).sort(), await skrtnute(a.p)], [['Dýmka', 'Mléko', 'Sůl'], []]);
+    assert.deepEqual([(await nazvy(b.p)).sort(), await skrtnute(b.p)], [['Dýmka', 'Mléko', 'Čokoláda'].sort(), ['Mléko']]);
+  });
+
+  await krok('opakované otevření kopii nezdvojí, nový odkaz přidá nový stav', async () => {
+    await b.p.goto('about:blank'); await b.p.goto(odkaz);
+    await cekejNa(() => b.p.textContent('#hlaska'), 'Kopie seznamu už tu je: Nákup');
+    assert.deepEqual([(await ouska(b.p)).length, (await nazvy(b.p)).length], [1, 3]);
+    // Odkaz jde i vložit ručně, třeba do aplikace na ploše iPhonu.
+    const druhy = await odkazNaKopii();
+    await b.p.click('#b-pripojit'); await b.p.fill('dialog [name=kod]', druhy); await b.p.click('dialog [type=submit]');
+    await cekejNa(async () => [(await ouska(b.p)).length, (await nazvy(b.p)).sort()], [2, ['Dýmka', 'Mléko', 'Sůl']]);
+    o.posunHodin = 31 * 86400e3;
+    const c = await o.telefon('C');
+    await c.p.goto('about:blank'); await c.p.goto(odkaz);
+    await cekejNa(async () => /už není k dispozici/.test(await c.p.textContent('#hlaska')), true);
+    assert.equal((await ouska(c.p)).length, 0);
+  });
+
+  await krok('komu už se něco sdílí, kopie jde mimo sdílenou skupinu', async () => {
+    o.posunHodin = 0;
+    const d = await o.telefon('D');
+    const kod = await a.p.evaluate(() => JSON.parse(localStorage.seznamy_skupiny)[0].sdilenyKod);
+    await d.p.goto('about:blank'); await d.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(async () => (await nazvy(d.p)).length, 3);
+    await d.p.goto('about:blank'); await d.p.goto(odkaz);
+    await cekejNa(() => skupiny(d.p), ['Domácnost', 'Osobní']);
+    await cekejNa(async () => (await nazvy(d.p)).length, 2);
+    assert.equal(o.naServeru('seznam').length, 1);
+  });
+  await o.web.zavri();
+}
+
 // CAST=název spustí jedinou část.
-const casti = [kdeJsi, typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
+const casti = [kopieOdkazem, kdeJsi, typySeznamu, spolecnyNakup, skupinyASdileni, barvyAVylepseni, prevodStarychDat, udalostiVTelefonu, soubehy];
 const vysledky = await Promise.allSettled(casti.filter((f) => !process.env.CAST || f.name === process.env.CAST).map((f) => f()));
 await prohlizec.close();
 await rm(koren, { recursive: true });

@@ -4,7 +4,7 @@ import { doSkupin, oddily, OSTATNI, rucniRegal, sekceProPolozku, uplnePoradi } f
 import { navrhni, stejne } from './napoveda.js';
 import { prectiPolozku } from './vstup.js';
 import { dalsiTermin, rozeberOpakovani } from './cas.js';
-import { BARVY, cekajiciDotaz, Chyba, DNY, JEDNOTKY, LIMITY, MISTA, MISTO_PLATI, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, PREDEM, TYPY_SEZNAMU, zobrazKod, ZNOVU } from './model.js';
+import { BARVY, cekajiciDotaz, Chyba, DNY, JEDNOTKY, KOPIE_DNU, LIMITY, MISTA, MISTO_PLATI, naRade, OPAKOVANI, plural, popisOpakovani, prectiKod, prectiKopii, PREDEM, TYPY_SEZNAMU, zobrazKod, ZNOVU } from './model.js';
 import { iosVProhlizeci, obnovPush, stavPushe, vypniPush, zapniPush } from './push.js';
 import { jeZive, udrzujZive, zkusZive } from './zive.js';
 
@@ -542,6 +542,7 @@ function dialogMoznosti() {
     h('div', { class: 'tlacitka' }, ulozit())),
     h('div', { class: 'sloupec' },
       typ === 'nakup' && h('button', { type: 'button', onclick: () => { d.close(); dialogRegaly(id); } }, 'Pořadí regálů'),
+      h('button', { type: 'button', onclick: () => { d.close(); dialogKopie(id); } }, 'Poslat kopii odkazem'),
       h('button', { type: 'button', class: 'nebezpecne', onclick: () => { d.close(); potvrdSmazani('seznam', s); } }, 'Smazat seznam')));
 }
 
@@ -825,10 +826,7 @@ function dialogSdileni(id, hned = false) {
         try { await D.posliTelefonu(z, t); b.textContent = `Odesláno: ${t.jmeno}`; } catch (x) { b.disabled = false; nahlas(x); }
       } }, `Poslat do telefonu: ${t.jmeno}`)),
       h('div', { class: 'tlacitka' },
-        h('button', { type: 'button', class: !telefony.length && 'hlavni', onclick: async () => {
-          if (!navigator.share) return kopiruj(odkaz, 'Odkaz');
-          try { await navigator.share({ title: z.nazev, url: odkaz }); } catch (e) { if (e.name !== 'AbortError') kopiruj(odkaz, 'Odkaz'); }
-        } }, navigator.share ? 'Poslat odkaz' : 'Kopírovat odkaz'),
+        h('button', { type: 'button', class: !telefony.length && 'hlavni', onclick: () => posliOdkaz(z.nazev, odkaz) }, navigator.share ? 'Poslat odkaz' : 'Kopírovat odkaz'),
         h('button', { type: 'button', onclick: () => kopiruj(zobrazKod(z.sdilenyKod), 'Kód') }, 'Kopírovat kód')));
   };
   if (najdi()?.sdilenyKod) { ukazKod(); return; }
@@ -842,6 +840,40 @@ function dialogSdileni(id, hned = false) {
     h('p', {}, `Vznikne kód a odkaz. Kdo ho dostane, může číst i měnit všechny ${cojeUvnitr(najdi())} ve skupině.`),
     tlacitko);
   if (hned) vytvor(tlacitko);
+}
+
+// Nabídne odkaz ostatním aplikacím v telefonu; kde to nejde, zkopíruje ho.
+async function posliOdkaz(titul, odkaz) {
+  if (!navigator.share) return kopiruj(odkaz, 'Odkaz');
+  try { await navigator.share({ title: titul, url: odkaz }); } catch (e) { if (e.name !== 'AbortError') kopiruj(odkaz, 'Odkaz'); }
+}
+
+// Kopie seznamu pro někoho, s kým se nesdílí. Na rozdíl od sdílení žije každá vlastním životem.
+function dialogKopie(id) {
+  const s = stav.seznamy.find((x) => x.id === id);
+  if (!s) return;
+  const { nazev } = D.zobrazeny('seznam', s);
+  const obsah = h('div', { class: 'sloupec' },
+    h('p', {}, `Odkaz otevře aplikaci v prohlížeči a přidá do ní kopii seznamu „${nazev}“ v současném stavu, včetně poznámek.`),
+    h('p', { class: 'tlumene' }, `Seznam se tím nesdílí: pozdější změny se nepřenesou ani jedním směrem. Kopii si může vzít každý, kdo odkaz má. Odkaz platí ${KOPIE_DNU} dní.`),
+    h('button', { type: 'button', class: 'hlavni', onclick: async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try {
+        const odkaz = `${location.origin}/#kopie=${await D.vytvorKopii(id)}`;
+        b.replaceWith(
+          h('p', { class: 'odkaz' }, odkaz),
+          h('button', { type: 'button', class: 'hlavni', onclick: () => posliOdkaz(nazev, odkaz) }, navigator.share ? 'Poslat odkaz' : 'Kopírovat odkaz'),
+          navigator.share ? h('button', { type: 'button', onclick: () => kopiruj(odkaz, 'Odkaz') }, 'Kopírovat odkaz') : '');
+      } catch (x) { b.disabled = false; nahlas(x); }
+    } }, 'Vytvořit odkaz'));
+  dialog('Poslat kopii', obsah);
+}
+
+async function pridejKopii(kod) {
+  const { nazev, nove } = await D.pridejKopii(kod);
+  nastav({ zalozka: 'seznamy' });
+  hlaska(nove ? `Přidána kopie seznamu: ${nazev}` : `Kopie seznamu už tu je: ${nazev}`);
 }
 
 async function pripoj(kod) {
@@ -863,6 +895,8 @@ async function pripoj(kod) {
 
 function dialogPripojit() {
   dialog('Připojit kódem', formular(async (v) => {
+    const kopie = prectiKopii(v.kod);
+    if (kopie) return pridejKopii(kopie);
     const kod = prectiKod(v.kod);
     if (!kod) throw new Chyba('Kód má 12 znaků. Vložit lze i celý odkaz.');
     await pripoj(kod);
@@ -928,7 +962,10 @@ function otevriAdresu(hash) {
   // Dotaz „Kde jsi?“ z notifikace: otevře seznam a rovnou výběr místa.
   const kde = prectiKod(hash.match(/[#&]kde=([^&]+)/)?.[1]);
   const kod = /[#&]kod=/.test(hash) && prectiKod(hash);
-  if (kde) pripoj(kde).then(() => { const s = stav.seznamy.find((x) => x.sdilenyKod === kde); if (s) dialogKde(s.id); }).catch(nahlas);
+  const kopie = prectiKopii(hash);
+  if (kopie) pridejKopii(kopie).catch(nahlas);
+  else if (/[#&]kopie=/.test(hash)) hlaska('Odkaz na kopii seznamu není úplný.');
+  else if (kde) pripoj(kde).then(() => { const s = stav.seznamy.find((x) => x.sdilenyKod === kde); if (s) dialogKde(s.id); }).catch(nahlas);
   else if (kod) pripoj(kod).catch(nahlas);
   else if (/[#&]kod=/.test(hash)) hlaska('Odkaz obsahuje neplatný kód.');
   else if (hash.includes('upozorneni')) nastav({ zalozka: 'upozorneni', skupinaU: null });

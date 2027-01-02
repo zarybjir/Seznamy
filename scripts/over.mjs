@@ -35,6 +35,7 @@ try {
   assert.deepEqual([...new Set(v.map((x) => x.status))], [200]);
   assert.equal((await volej('GET', `sdilene/${kod}`)).data.polozky.length, 10);
   assert.equal((await volej('GET', 'sdilene/000000000000')).status, 404);
+  assert.match((await volej('GET', 'kopie/000000000000')).chyba, /Kopie seznamu/);
   ok('seznam a souběžné zápisy');
 
   // Živé spojení: změna přijde hned. Skupina se nezakládá, protože smazat by nešla.

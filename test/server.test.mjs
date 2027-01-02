@@ -3,7 +3,7 @@ import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { naMs } from '../public/js/cas.js';
-import { ABECEDA, naRade, prectiKod, pristiZprava, proved, upozorneni, zobrazKod } from '../public/js/model.js';
+import { ABECEDA, naRade, prectiKod, prectiKopii, pristiZprava, proved, upozorneni, zobrazKod } from '../public/js/model.js';
 import { vytvorServer } from '../server/jadro.mjs';
 import { pametoveUloziste } from '../server/pamet.mjs';
 import { sqlUloziste } from '../server/uloziste.mjs';
@@ -775,6 +775,27 @@ function sada(nazev, pripravUloziste) {
       assert.equal((await op({ op: 'misto', misto: 'Pečivo', od: b })).status, 200);
     });
 
+    test('kopie seznamu: nezávislá na předloze, bez jmen, po 30 dnech zmizí', async () => {
+      const predloha = { nazev: 'Nákup', typ: 'nakup', polozky: [{ ...polozka(1), poznamka: 'bio', kdo: 'Pixel', splneno: true, splnil: 'iPhone' }, polozka(2)], obchody: [{ id: 'obchod001', nazev: 'Lidl', poradi: ['Nápoje'] }], vazby: [['vec 1', 'Nápoje']], mista: [{ id: ID(1), jmeno: 'Pixel' }], skupina: 'x' };
+      const { status, kod } = await volej('POST', 'kopie', predloha);
+      assert.equal(status, 200);
+      const { data } = await volej('GET', `kopie/${kod}`);
+      assert.deepEqual(data.polozky.map((p) => [p.nazev, p.poznamka, p.splneno, p.kdo, p.splnil]), [['Věc 1', 'bio', true, '', ''], ['Věc 2', '', false, '', '']]);
+      assert.deepEqual([data.typ, data.obchody[0].nazev, data.vazby, 'mista' in data, 'skupina' in data], ['nakup', 'Lidl', [['vec 1', 'Nápoje']], false, false]);
+      // Jako sdílený seznam se kopie otevřít, změnit ani smazat nedá.
+      for (const [m, c, t] of [['GET', `sdilene/${kod}`], ['POST', `sdilene/${kod}`, { op: 'prejmenovat', nazev: 'x' }], ['POST', 'prevest', { kod }]]) assert.equal((await volej(m, c, t)).status, 404, c);
+      await volej('DELETE', `sdilene/${kod}`);
+      assert.equal((await volej('GET', `kopie/${kod}`)).status, 200);
+      for (const x of [{ nazev: '', polozky: [] }, { nazev: 'x' }, { nazev: 'x', polozky: [{}] }, { nazev: 'x', polozky: [], typ: 'y' }]) assert.equal((await volej('POST', 'kopie', x)).status, 400, JSON.stringify(x));
+      assert.equal((await volej('GET', 'kopie/xx')).status, 400);
+      ted += 30 * DEN - MIN; await api.tik();
+      assert.equal((await volej('GET', `kopie/${kod}`)).status, 200);
+      ted += MIN;
+      assert.match((await volej('GET', `kopie/${kod}`)).chyba, /30 dní/);
+      await api.tik();
+      assert.deepEqual([await api.sdilene.get(`kopie_${kod}`), (await api.terminy.list()).blobs.length, zpravy.length], [null, 0, 0]);
+    });
+
     test('změny skupiny se ohlašují otevřeným aplikacím', async () => {
       const [g, h] = [await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'G' } }), await volej('POST', 'sdilene', { typ: 'skupina', data: { nazev: 'H' } })].map((x) => x.kod);
       const od = { id: ID(1), jmeno: 'A' };
@@ -869,6 +890,12 @@ test('data z dřívější verze: připomíná se samotný termín, nic navíc',
   assert.deepEqual(naRade({ ...cas, opakovani: 'denne', kdy: T0 + DEN, nevyrizeno: T0 }, T0 + 1), { termin: T0, cas: T0, nastal: true, odlozen: false });
   const u = proved('upozorneni', upozorneni({ nazev: 'x', zacatek: T0, opakovani: 'denne', pasmo: P }, T0 - DEN), { op: 'odlozit', termin: T0, na: T0 + 3600e3 }, T0 - DEN);
   assert.deepEqual(naRade(u, T0 + 60e3), { termin: T0, cas: T0 + 3600e3, nastal: false, odlozen: true });
+});
+
+test('odkaz na kopii se nezamění s kódem skupiny', () => {
+  assert.equal(prectiKopii('https://x.cz/#kopie=ABCD1234EFGH'), 'ABCD1234EFGH');
+  assert.equal(prectiKod('https://x.cz/#kopie=ABCD1234EFGH'), null);
+  for (const x of ['https://x.cz/#kod=ABCD1234EFGH', '#kopie=ABC', 'ABCD1234EFGH', '', null]) assert.equal(prectiKopii(x), null);
 });
 
 test('kód se přečte z odkazu i s pomlčkami, zkrácený ne', () => {

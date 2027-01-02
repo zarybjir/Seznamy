@@ -6,6 +6,8 @@ import { KATEGORIE, klicNazvu, OSTATNI, PORADI, uplnePoradi, zaradPolozku } from
 export const LIMITY = {
   nazev: 100, poznamka: 100, poznamkaU: 500, jmeno: 40, obchodu: 10, vazeb: 300, jednotka: 12, mnozstvi: 99999, polozek: 500, clenu: 200, telefonu: 20, kodu: 200, telo: 400_000,
 };
+// Jak dlouho platí odkaz na kopii seznamu.
+export const KOPIE_DNU = 30;
 export const JEDNOTKY = ['ks', 'g', 'kg', 'ml', 'l', 'bal.'];
 export const OPAKOVANI = {
   none: 'Bez opakování', denne: 'Denně', '1t:12345': 'V pracovní dny', tydne: 'Týdně',
@@ -449,5 +451,8 @@ export function prectiKod(vstup) {
   const k = (zOdkazu ? zOdkazu[1] : vstup).toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
   return k.length === 12 && [...k].every((z) => ABECEDA.includes(z)) ? k : null;
 }
+
+// Odkaz na kopii seznamu; vrátí její kód nebo null.
+export const prectiKopii = (vstup) => prectiKod(typeof vstup === 'string' ? vstup.match(/[#&]kopie=([^&#\s]+)/i)?.[1] : null);
 
 export const zobrazKod = (k) => k.match(/.{4}/g).join('-');

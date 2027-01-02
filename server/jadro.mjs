@@ -2,7 +2,7 @@
 // aby šla ověřit testem.
 import { randomBytes } from 'node:crypto';
 import { dalsiTermin, mistniCas, predTerminem } from '../public/js/cas.js';
-import { cekajiciDotaz, Chyba, LIMITY, klic, novyKod, posunTermin, prectiKod, prevezmiKdy, prevezmiPrubeh, pristiZprava, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
+import { cekajiciDotaz, Chyba, KOPIE_DNU, LIMITY, klic, novyKod, posunTermin, prectiKod, prevezmiKdy, prevezmiPrubeh, pristiZprava, proved, seznam, skupina, text, upozorneni } from '../public/js/model.js';
 
 const MINUTA = 60_000;
 
@@ -344,6 +344,25 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
     return vysledek;
   }
 
+  // Kopie seznamu pro odkaz: stav v okamžiku poslání, který se už nemění. Klíč s předponou
+  // drží kopii mimo dosah ostatních cest. Smaže ji tik podle záznamu v rejstříku.
+  async function vytvorKopii(telo) {
+    const { zmeneno, ...data } = seznam(telo, ted());
+    for (const p of data.polozky) Object.assign(p, { kdo: '', splnil: '' }); // jména telefonů ven nepatří
+    const plati = ted() + KOPIE_DNU * 24 * 60 * MINUTA;
+    for (;;) {
+      const kod = novyKod(randomBytes(12));
+      await terminy.set(`${klicTerminu(plati, kod)}_kopie`, '1');
+      if ((await sdilene.setJSON(`kopie_${kod}`, { typ: 'kopie', data, plati }, { onlyIfNew: true })).modified) return { kod, plati };
+    }
+  }
+
+  async function ctiKopii(kod) {
+    const z = await sdilene.get(`kopie_${kod}`, { type: 'json' });
+    if (!z || z.plati <= ted()) throw new Chyba(`Kopie seznamu už není k dispozici. Odkaz platí ${KOPIE_DNU} dní.`, 404);
+    return { data: z.data };
+  }
+
   async function vytvor(telo) {
     if (telo.skupina !== undefined) return vytvorVeSkupine(telo);
     if (telo.kod !== undefined) return ulozKopii(telo);
@@ -527,6 +546,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
 
   async function dorucTermin(klicT) {
     const [cislo, kod, opakovane] = klicT.split('_');
+    if (opakovane === 'kopie') {
+      await sdilene.delete(`kopie_${kod}`);
+      await terminy.delete(klicT);
+      return 0;
+    }
     if (opakovane) return dorucZnovu(klicT);
     const cas = Number(cislo);
     let odeslat = null;
@@ -597,9 +621,11 @@ export function vytvorServer({ sdilene, push, terminy, posli, verejnyKlic = null
         case 'POST presun': return presun(await telo(req));
         case 'POST prevest': return prevest(await telo(req));
         case 'POST rozdelit': return rozdelit(await telo(req));
+        case 'POST kopie': return vytvorKopii(await telo(req));
         case 'POST poslat': return posliTelefonu(await telo(req));
       }
     }
+    if (casti.length === 2 && cesta === 'GET kopie') return ctiKopii(platnyKod(casti[1]));
     if (casti.length === 2 && casti[0] === 'sdilene') {
       const kod = platnyKod(casti[1]);
       switch (req.method) {
