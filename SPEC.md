@@ -109,7 +109,8 @@ Proto 60 bitů entropie a nikdy se nezkracuje.
 - Události jsou seskupené: Čas nastal, Dnes, Zítra, Do týdne, Později.
 - Odškrtnutá položka zůstane na místě škrtnutá. Tlačítko **Vyprázdnit seznam** smaže všechny
   škrtnuté položky, neodškrtnuté nechá; smazání jde hned vrátit.
-- Když po vyprázdnění na seznamu nic nezbude, nabídne se smazání celého seznamu, nebo jeho ponechání.
+- Když po vyprázdnění na nesdíleném seznamu nic nezbude, nabídne se jeho smazání, nebo ponechání.
+  U sdíleného se nenabízí nic.
 - Splněné události jsou skryté; přepínač **Zobrazit splněné** je ukáže.
 - Skupinu jde označit jako sdílenou → vznikne kód a odkaz k poslání.
 - Otevření odkazu na druhém telefonu ho ke skupině připojí.

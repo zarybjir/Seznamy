@@ -1410,22 +1410,36 @@ async function smazaniPrazdneho() {
     await cekejNa(() => nabidka(a.p), false);
   });
 
-  await krok('smazání sdíleného seznamu se potvrzuje a zmizí všem', async () => {
-    const kod = await sdilejSkupinu(a.p); await zavri(a.p);
-    await b.p.goto('about:blank'); await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
-    await cekejNa(() => nazvy(b.p), ['Čaj']);
+  await krok('smazání z nabídky se potvrzuje', async () => {
     await skrtni(a.p, 'Čaj'); await a.p.click('#b-vyprazdnit');
-    await cekejNa(async () => (await nazvy(b.p)).length, 0);
-    assert.equal(await nabidka(b.p), false, 'nabízí se jen tomu, kdo vyprázdnil');
     await a.p.click('#b-smazat-prazdny');
-    assert.match(await a.p.textContent('dialog'), /zmizí všem, kdo mají skupinu „Domácnost“/);
+    assert.match(await a.p.textContent('dialog'), /„Nákup“ nepůjde obnovit/);
     await zavri(a.p);
     assert.deepEqual(await ouska(a.p), ['Nákup'], 'zavřením potvrzení se nic nesmaže');
     await a.p.click('#b-smazat-prazdny');
     await tlacitko(a.p, 'Smazat').click();
     await cekejNa(() => a.p.textContent('#hlaska'), 'Smazáno: Nákup');
-    for (const t of [a, b]) await cekejNa(async () => [await t.p.isVisible('#ouska'), await t.p.isVisible('#seznam-list'), await t.p.isVisible('#seznam-uvod')], [false, false, true]);
-    await cekejNa(async () => o.naServeru('seznam').length, 0);
+    await cekejNa(async () => [await a.p.isVisible('#seznam-list'), await a.p.isVisible('#seznam-uvod')], [false, true]);
+  });
+
+  await krok('u sdíleného seznamu se smazání nenabízí', async () => {
+    await novySeznam(a.p, 'Společný');
+    await pridej(a.p, 'Mouka'); await skrtni(a.p, 'Mouka'); await a.p.click('#b-vyprazdnit');
+    await cekejNa(() => nabidka(a.p), true);
+    // Nabídka z doby před sdílením zmizí také.
+    const kod = await sdilejSkupinu(a.p); await zavri(a.p);
+    await cekejNa(() => nabidka(a.p), false);
+    await b.p.goto('about:blank'); await b.p.goto(`${o.web.adresa}/#kod=${kod}`);
+    await cekejNa(() => ouska(b.p), ['Společný']);
+    await pridej(a.p, 'Rýže');
+    await cekejNa(() => nazvy(b.p), ['Rýže']);
+    await skrtni(a.p, 'Rýže'); await a.p.click('#b-vyprazdnit');
+    for (const t of [a, b]) {
+      await cekejNa(async () => (await nazvy(t.p)).length, 0);
+      assert.equal(await nabidka(t.p), false);
+      assert.match(await t.p.textContent('#polozky-prazdno'), /^Seznam je prázdný/);
+    }
+    assert.match(await a.p.textContent('#hlaska'), /Smazáno položek: 1/, 'Vrátit zůstává');
   });
   await o.web.zavri();
 }

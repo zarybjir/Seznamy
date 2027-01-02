@@ -192,7 +192,8 @@ function kresliSeznamy() {
     h('label', {}, h('input', { type: 'checkbox', checked: p.splneno, 'data-f': `c${p.key}`, 'aria-label': `${p.nazev}: splněno`, onchange: () => prepniPolozku(s.id, p) })),
     h('button', { type: 'button', 'data-f': `b${p.key}`, onclick: () => dialogPolozka(s.id, p) },
       h('span', { class: 'nazev' }, p.nazev), mnozstviText(p) && h('span', { class: 'mnozstvi' }, mnozstviText(p)), popis(p) && h('small', {}, popis(p))))))));
-  const nabidnout = !v.polozky.length && s.vyprazdneno === true;
+  // Sdílený seznam používají i ostatní, proto se jeho smazání nenabízí.
+  const nabidnout = !sdilena && !v.polozky.length && s.vyprazdneno === true;
   $('polozky-prazdno').textContent = v.polozky.length ? '' : nabidnout ? 'Seznam je vyprázdněný. Lze ho smazat, nebo ponechat na příště.' : TYPY[typ].prazdny;
   $('nabidka-smazani').hidden = !nabidnout;
   $('b-vyprazdnit').textContent = `${TYPY[typ].uklid} (${splnenych})`;
@@ -413,7 +414,7 @@ function vyprazdni() {
   // Co přidal někdo jiný, se do nabídky dostane po nákupu.
   for (const p of polozky) if (!stav.historie.some((x) => x.seznam === id && stejne(x.nazev, p.nazev))) D.zapamatuj(id, p);
   zmen('seznam', id, { op: 'vyprazdnit', klice: polozky.map((p) => p.key) });
-  if (vse) D.oznacVyprazdneny(id, true);
+  if (vse && !D.jeSdilena(aktivniSkupina())) D.oznacVyprazdneny(id, true);
   hlaska(`Smazáno položek: ${polozky.length}`, { text: 'Vrátit', f: () => zmen('seznam', id, { op: 'vratit', polozky }) });
 }
 
